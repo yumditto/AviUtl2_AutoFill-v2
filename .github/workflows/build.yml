@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 起動時に落ちる原因の絞り込み用（src/plugin/items.cpp の apply_variant）。原因が分かったら0だけに戻す
-        variant: [0, 1, 2, 3, 4, 5]
+        # トラックグループで落ちた件の確認用（src/plugin/items.cpp の finish）。確認が済んだら0だけに戻す
+        variant: [0, 1, 2, 3, 4]
     env:
       AF2_ITEMS_VARIANT: ${{ matrix.variant }}
     steps:

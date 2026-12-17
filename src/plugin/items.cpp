@@ -75,13 +75,34 @@ public:
 		return add<FILTER_ITEM_TRACK>(n, value, s, e, step, zero_display);
 	}
 
-	// X・Y のトラックをグループにまとめる。グループだけを items に並べる（未確認事項3）
-	void xy(LPCWSTR group_name, LPCWSTR x_name, LPCWSTR y_name, double x, double y, FILTER_ITEM_TRACK** out_x,
-			FILTER_ITEM_TRACK** out_y) {
+	// X・Y のトラック。FILTER_ITEM_TRACK_GROUP を使うと起動時に落ちたので、普通のトラックとして並べる（未確認事項3）
+	void xy(LPCWSTR x_name, LPCWSTR y_name, double x, double y, FILTER_ITEM_TRACK** out_x, FILTER_ITEM_TRACK** out_y) {
 		auto* tx = new FILTER_ITEM_TRACK(x_name, x, -kPosRange, kPosRange, 0.1);
 		auto* ty = new FILTER_ITEM_TRACK(y_name, y, -kPosRange, kPosRange, 0.1);
-		auto** tracks = new FILTER_ITEM_TRACK*[3]{ tx, ty, nullptr };
-		add<FILTER_ITEM_TRACK_GROUP>(group_name, tracks);
+		const int variant = AF2_ITEMS_VARIANT;
+		if (variant == 3 || variant == 4) {
+			// 確認用：トラックグループを残す（3：中のトラックも別に並べる、4：名前に「::」を使わない）
+			std::wstring gx = x_name, gy = y_name;
+			std::wstring group = gx.substr(0, gx.find(L"::")) + L"::位置";
+			if (variant == 4) {
+				auto strip = [](std::wstring v) {
+					for (size_t i; (i = v.find(L"::")) != std::wstring::npos;) v.erase(i, 2);
+					return v;
+				};
+				group = strip(group);
+				tx->name = name(strip(gx));
+				ty->name = name(strip(gy));
+			}
+			auto** tracks = new FILTER_ITEM_TRACK*[3]{ tx, ty, nullptr };
+			add<FILTER_ITEM_TRACK_GROUP>(name(group), tracks);
+			if (variant == 3) {
+				list_.push_back(tx);
+				list_.push_back(ty);
+			}
+		} else {
+			list_.push_back(tx);
+			list_.push_back(ty);
+		}
 		*out_x = tx;
 		*out_y = ty;
 	}
@@ -89,9 +110,20 @@ public:
 	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
 
 	void** finish() {
+		// 起動時に落ちた原因を確かめるための版（AF2_ITEMS_VARIANT、0 = 通常）
+		//   1：非表示ルールなし  2：最後にSDKの例どおりのトラックグループを1つ足す
+		//   3：トラックグループあり（中のトラックも別に並べる）、非表示ルールなし
+		//   4：トラックグループあり（名前に「::」なし）、非表示ルールなし
+		const int variant = AF2_ITEMS_VARIANT;
+		if (variant == 2) {
+			auto* tx = new FILTER_ITEM_TRACK(L"確認用X", 0.0, -kPosRange, kPosRange, 0.1);
+			auto* ty = new FILTER_ITEM_TRACK(L"確認用Y", 0.0, -kPosRange, kPosRange, 0.1);
+			add<FILTER_ITEM_GROUP>(L"確認用", true);
+			add<FILTER_ITEM_TRACK_GROUP>(L"確認用の位置", new FILTER_ITEM_TRACK*[3]{ tx, ty, nullptr });
+		}
 		// 非表示ルールは最後にまとめて並べる
-		for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
-		apply_variant();
+		if (variant != 1 && variant != 3 && variant != 4)
+			for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
 		list_.push_back(nullptr);
 		return list_.data();
 	}
@@ -99,49 +131,6 @@ public:
 	int count() const { return static_cast<int>(list_.size()) - 1; }
 
 private:
-	// 起動時に落ちる原因を絞り込むための版（AF2_ITEMS_VARIANT、0 = すべて）
-	//   1：項目なし  2：基本グループだけ（トラックグループと非表示ルールなし）
-	//   3：全項目、トラックグループを普通のトラックに分け、非表示ルールなし
-	//   4：全項目、非表示ルールなし  5：全項目、非表示ルールは1項目に1つだけ
-	void apply_variant() {
-		const int variant = AF2_ITEMS_VARIANT;
-		if (variant == 0) return;
-		struct Head {
-			LPCWSTR type;
-			LPCWSTR name;
-		};
-		auto type_of = [](void* p) { return std::wstring(static_cast<Head*>(p)->type); };
-		std::vector<void*> out;
-		std::vector<std::wstring> ruled;
-		int groups = 0;
-		for (void* p : list_) {
-			std::wstring t = type_of(p);
-			if (variant == 1) break;
-			if (variant == 2) {
-				if (t == L"group" && ++groups >= 2) break;
-				if (t == L"trackgroup" || t == L"hiderule") continue;
-				out.push_back(p);
-				continue;
-			}
-			if (t == L"hiderule") {
-				if (variant == 3 || variant == 4) continue;
-				std::wstring target = static_cast<FILTER_ITEM_HIDE_RULE*>(p)->name;
-				bool dup = false;
-				for (auto& r : ruled) dup = dup || r == target;
-				if (dup) continue;
-				ruled.push_back(target);
-				out.push_back(p);
-				continue;
-			}
-			if (t == L"trackgroup" && variant == 3) {
-				for (auto** tr = static_cast<FILTER_ITEM_TRACK_GROUP*>(p)->tracks; *tr; tr++) out.push_back(*tr);
-				continue;
-			}
-			out.push_back(p);
-		}
-		list_ = std::move(out);
-	}
-
 	struct Rule {
 		LPCWSTR target;
 		LPCWSTR condition;
@@ -172,7 +161,7 @@ State* build() {
 	it.progress = b.track(L"進行度", 0.0, 0.0, 100.0, 0.01);
 	it.source = b.add<FILTER_ITEM_SELECT>(L"始点", kSourcePoints, g_source_list);
 	it.point_count = b.add<FILTER_ITEM_SELECT>(L"点の数", 1, g_count_list);
-	b.xy(L"点1::位置", L"点1::X", L"点1::Y", 0.0, 0.0, &it.point[0].x, &it.point[0].y);
+	b.xy(L"点1::X", L"点1::Y", 0.0, 0.0, &it.point[0].x, &it.point[0].y);
 	it.point[0].radius = b.track(L"点1::半径", 4.0, 0.0, 1000.0, 0.1);
 	it.point[0].delay = b.track(L"点1::遅延", 0.0, 0.0, 100.0, 0.01);
 	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
@@ -181,7 +170,8 @@ State* build() {
 
 	b.hide(L"進行度", L"進め方", Op::EQUAL, kDriveSpeed);
 	b.hide(L"点の数", L"始点", Op::NOT_EQUAL, kSourcePoints);
-	b.hide(L"点1::位置", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::X", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::Y", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::半径", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::遅延", L"始点", Op::NOT_EQUAL, kSourcePoints);
 
@@ -196,13 +186,14 @@ State* build() {
 		std::wstring prefix = L"点" + std::to_wstring(k);
 		LPCWSTR sep = b.name(prefix);
 		b.add<FILTER_ITEM_SEPARATOR>(sep);
-		LPCWSTR pos = b.name(prefix + L"::位置");
-		b.xy(pos, b.name(prefix + L"::X"), b.name(prefix + L"::Y"), default_xy[k - 1][0], default_xy[k - 1][1], &p.x, &p.y);
+		LPCWSTR px = b.name(prefix + L"::X");
+		LPCWSTR py = b.name(prefix + L"::Y");
+		b.xy(px, py, default_xy[k - 1][0], default_xy[k - 1][1], &p.x, &p.y);
 		LPCWSTR radius = b.name(prefix + L"::半径");
 		LPCWSTR delay = b.name(prefix + L"::遅延");
 		p.radius = b.track(radius, 4.0, 0.0, 1000.0, 0.1);
 		p.delay = b.track(delay, 0.0, 0.0, 100.0, 0.01);
-		for (LPCWSTR target : { sep, pos, radius, delay }) b.hide(target, L"点の数", Op::LESS, k);
+		for (LPCWSTR target : { sep, px, py, radius, delay }) b.hide(target, L"点の数", Op::LESS, k);
 	}
 
 	//------------------------------------------------------------------
@@ -213,7 +204,7 @@ State* build() {
 	it.noise_complexity = b.track(L"ノイズ始点::複雑さ", 4.0, 1.0, 10.0, 1.0);
 	it.noise_evolution = b.track(L"ノイズ始点::変化", 0.0, -kAngleRange, kAngleRange, 0.1);
 	it.noise_scale = b.track(L"ノイズ始点::大きさ", 200.0, 1.0, 5000.0, 0.1);
-	b.xy(L"ノイズ始点::位置", L"ノイズ始点::X", L"ノイズ始点::Y", 0.0, 0.0, &it.noise_x, &it.noise_y);
+	b.xy(L"ノイズ始点::X", L"ノイズ始点::Y", 0.0, 0.0, &it.noise_x, &it.noise_y);
 	it.noise_contrast = b.track(L"ノイズ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
 	it.noise_seed = b.track(L"ノイズ始点::シード", 0.0, 0.0, kSeedMax, 1.0);
 
