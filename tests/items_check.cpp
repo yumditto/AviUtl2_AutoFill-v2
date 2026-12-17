@@ -66,6 +66,7 @@ int main() {
 	std::set<std::wstring> scope_names;	 // 今のグループ・区切りの中の表示名
 	std::wstring scope = L"(先頭)";
 	int value_items = 0;
+	std::map<std::wstring, bool> group_open;  // グループ名 → 初期で開いているか
 
 	auto add_name = [&](const std::wstring& name, const std::wstring& type) {
 		if (named.count(name)) fail("設定名の重複: " + utf8(name));
@@ -88,6 +89,7 @@ int main() {
 		std::wstring name = h->name ? h->name : L"";
 		if (type == L"group" || type == L"separator") {
 			add_name(name, type);
+			if (type == L"group") group_open[name] = static_cast<const FILTER_ITEM_GROUP*>(list[i])->default_visible;
 			scope = name;
 			scope_names.clear();
 			continue;
@@ -97,15 +99,7 @@ int main() {
 			continue;
 		}
 		if (type == L"trackgroup") {
-			add_name(name, type);
-			add_display(name);
-			auto* g = static_cast<const FILTER_ITEM_TRACK_GROUP*>(list[i]);
-			int n = 0;
-			for (auto** t = g->tracks; *t; t++, n++) {
-				add_name((*t)->name, L"track2");
-				value_items++;
-			}
-			if (n < 2 || n > 3) fail("トラックグループは2か3項目: " + utf8(name));
+			fail("トラックグループは使わない（実機で起動時に落ちる）: " + utf8(name));
 			continue;
 		}
 		add_name(name, type);
@@ -118,6 +112,8 @@ int main() {
 		std::wstring target = r->name;
 		std::wstring cond = r->condition_name ? r->condition_name : L"";
 		if (!named.count(target)) fail("非表示ルールの対象がない: " + utf8(target));
+		// 閉じたグループを隠すと中の項目が出たままになる（実機、未確認事項5）
+		if (group_open.count(target) && !group_open[target]) fail("隠すグループは開いた状態にする: " + utf8(target));
 		if (!conditions_ok.count(cond)) fail("非表示ルールの条件がチェックか選択でない: " + utf8(target) + " ← " + utf8(cond));
 	}
 

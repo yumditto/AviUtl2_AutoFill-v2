@@ -11,6 +11,7 @@ struct EffectData {
 	int64_t effect_id = 0;
 	std::mutex mutex;
 	bool object_logged = false;
+	int last_margin = -1;  // 余白が変わったときだけログに出す（S0の確認用）
 };
 
 } // namespace af2

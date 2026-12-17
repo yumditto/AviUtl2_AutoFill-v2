@@ -52,6 +52,8 @@ constexpr double kPosRange = 10000.0;
 constexpr double kAngleRange = 36000.0;
 constexpr double kSeedMax = 99999.0;
 
+// 非表示ルールで隠すグループは、開いた状態（default_visible=true）にする。
+// 実機では、閉じたグループを隠すと中の項目が出たままになった（未確認事項5）
 // 項目を作って並べる。名前の文字列と項目は最後まで解放しない（プラグインの寿命と同じ）
 class Builder {
 public:
@@ -193,7 +195,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// 形に沿う流れ
-	b.add<FILTER_ITEM_GROUP>(L"流れ::形に沿う流れ", false);
+	b.add<FILTER_ITEM_GROUP>(L"流れ::形に沿う流れ", true);
 	b.hide(L"流れ::形に沿う流れ", L"形に沿う流れ", Op::EQUAL, 0);
 	it.flow_outline = b.add<FILTER_ITEM_SELECT>(L"流れ::輪郭", kOutlineAlpha, g_outline_list);
 	it.flow_threshold = b.track(L"流れ::しきい値", 50.0, 0.0, 100.0, 0.1);
@@ -207,7 +209,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// 乱流ノイズ
-	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", false);
+	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", true);
 	b.hide(L"乱流::乱流ノイズ", L"乱流ノイズ", Op::EQUAL, 0);
 	it.turb_complexity = b.track(L"乱流::複雑さ", 3.0, 1.0, 10.0, 1.0);
 	it.turb_evolution = b.track(L"乱流::変化", 0.0, -kAngleRange, kAngleRange, 0.1);
@@ -242,7 +244,7 @@ State* build() {
 		std::wstring g = L"塗り" + std::to_wstring(k);
 		auto n = [&](const wchar_t* s) { return b.name(g + L"::" + s); };
 		LPCWSTR group = b.name(g);
-		b.add<FILTER_ITEM_GROUP>(group, false);
+		b.add<FILTER_ITEM_GROUP>(group, k >= 2);
 		if (k >= 2) b.hide(group, L"塗りの数", Op::LESS, k);
 
 		LPCWSTR mode = n(L"塗り方");
