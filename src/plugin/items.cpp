@@ -7,10 +7,6 @@
 
 #include "buttons.h"
 
-#ifndef AF2_ITEMS_VARIANT
-#define AF2_ITEMS_VARIANT 0
-#endif
-
 namespace af2::ui {
 
 namespace {
@@ -75,34 +71,12 @@ public:
 		return add<FILTER_ITEM_TRACK>(n, value, s, e, step, zero_display);
 	}
 
-	// X・Y のトラック。FILTER_ITEM_TRACK_GROUP を使うと起動時に落ちたので、普通のトラックとして並べる（未確認事項3）
+	// X・Y のトラック。FILTER_ITEM_TRACK_GROUP はSDKの例どおりでも起動時に落ちたので、普通のトラックとして並べる（未確認事項3）
 	void xy(LPCWSTR x_name, LPCWSTR y_name, double x, double y, FILTER_ITEM_TRACK** out_x, FILTER_ITEM_TRACK** out_y) {
 		auto* tx = new FILTER_ITEM_TRACK(x_name, x, -kPosRange, kPosRange, 0.1);
 		auto* ty = new FILTER_ITEM_TRACK(y_name, y, -kPosRange, kPosRange, 0.1);
-		const int variant = AF2_ITEMS_VARIANT;
-		if (variant == 3 || variant == 4) {
-			// 確認用：トラックグループを残す（3：中のトラックも別に並べる、4：名前に「::」を使わない）
-			std::wstring gx = x_name, gy = y_name;
-			std::wstring group = gx.substr(0, gx.find(L"::")) + L"::位置";
-			if (variant == 4) {
-				auto strip = [](std::wstring v) {
-					for (size_t i; (i = v.find(L"::")) != std::wstring::npos;) v.erase(i, 2);
-					return v;
-				};
-				group = strip(group);
-				tx->name = name(strip(gx));
-				ty->name = name(strip(gy));
-			}
-			auto** tracks = new FILTER_ITEM_TRACK*[3]{ tx, ty, nullptr };
-			add<FILTER_ITEM_TRACK_GROUP>(name(group), tracks);
-			if (variant == 3) {
-				list_.push_back(tx);
-				list_.push_back(ty);
-			}
-		} else {
-			list_.push_back(tx);
-			list_.push_back(ty);
-		}
+		list_.push_back(tx);
+		list_.push_back(ty);
 		*out_x = tx;
 		*out_y = ty;
 	}
@@ -110,20 +84,8 @@ public:
 	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
 
 	void** finish() {
-		// 起動時に落ちた原因を確かめるための版（AF2_ITEMS_VARIANT、0 = 通常）
-		//   1：非表示ルールなし  2：最後にSDKの例どおりのトラックグループを1つ足す
-		//   3：トラックグループあり（中のトラックも別に並べる）、非表示ルールなし
-		//   4：トラックグループあり（名前に「::」なし）、非表示ルールなし
-		const int variant = AF2_ITEMS_VARIANT;
-		if (variant == 2) {
-			auto* tx = new FILTER_ITEM_TRACK(L"確認用X", 0.0, -kPosRange, kPosRange, 0.1);
-			auto* ty = new FILTER_ITEM_TRACK(L"確認用Y", 0.0, -kPosRange, kPosRange, 0.1);
-			add<FILTER_ITEM_GROUP>(L"確認用", true);
-			add<FILTER_ITEM_TRACK_GROUP>(L"確認用の位置", new FILTER_ITEM_TRACK*[3]{ tx, ty, nullptr });
-		}
 		// 非表示ルールは最後にまとめて並べる
-		if (variant != 1 && variant != 3 && variant != 4)
-			for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
+		for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
 		list_.push_back(nullptr);
 		return list_.data();
 	}
