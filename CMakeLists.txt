@@ -1,0 +1,141 @@
+cmake_minimum_required(VERSION 3.21)
+project(AutoFill2 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(AF2_VERSION "0.0.1" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
+option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
+option(AF2_DIAG "S0の診断ログを入れる" ON)
+option(AF2_FAKE_SHADERS "fxc なしで中身のないシェーダーを入れる（コンパイル確認専用。動かない）" OFF)
+
+if(MSVC)
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+	add_compile_options(/utf-8 /W4 /permissive- /EHsc /MP)
+	add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+else()
+	add_compile_options(-Wall -Wextra)
+endif()
+
+#----------------------------------------------------------------------
+# core：OSに依存しない部分
+add_library(af2core STATIC
+	src/core/hash.cpp
+	src/core/margin.cpp
+)
+target_include_directories(af2core PUBLIC src)
+
+#----------------------------------------------------------------------
+# テストと確認用プログラム
+if(AF2_BUILD_TESTS)
+	enable_testing()
+	add_executable(af2_tests tests/test_main.cpp)
+	target_link_libraries(af2_tests PRIVATE af2core)
+	add_test(NAME core COMMAND af2_tests)
+
+	add_executable(af2cli tools/af2cli/main.cpp)
+	target_link_libraries(af2cli PRIVATE af2core)
+	target_include_directories(af2cli PRIVATE third_party/stb)
+	if(NOT MSVC)
+		set_source_files_properties(tools/af2cli/main.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
+	endif()
+	add_test(NAME cli_circle COMMAND af2cli gen-circle ${CMAKE_BINARY_DIR}/test_circle.png 64)
+	add_test(NAME cli_pad COMMAND af2cli pad ${CMAKE_BINARY_DIR}/test_circle.png ${CMAKE_BINARY_DIR}/test_circle_pad.png 8)
+	set_tests_properties(cli_pad PROPERTIES DEPENDS cli_circle)
+
+	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
+	add_executable(af2_items_check
+		tests/items_check.cpp
+		src/plugin/items.cpp
+		src/plugin/buttons.cpp
+		src/plugin/log.cpp
+	)
+	target_include_directories(af2_items_check PRIVATE src src/plugin)
+	target_include_directories(af2_items_check SYSTEM PRIVATE third_party/aviutl2_sdk)
+	if(NOT WIN32)
+		target_include_directories(af2_items_check SYSTEM BEFORE PRIVATE tests/shim)
+	endif()
+	add_test(NAME items COMMAND af2_items_check)
+endif()
+
+#----------------------------------------------------------------------
+# プラグイン（.auf2 = DLL）
+if(AF2_BUILD_PLUGIN)
+	set(AF2_SHADERS
+		pad_ps
+		diag_probe_ps
+	)
+	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
+	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})
+
+	if(NOT AF2_FAKE_SHADERS)
+		if(NOT FXC)
+			file(GLOB _fxc_candidates "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64/fxc.exe")
+			if(_fxc_candidates)
+				list(SORT _fxc_candidates)
+				list(REVERSE _fxc_candidates)
+				list(GET _fxc_candidates 0 _fxc_latest)
+			endif()
+			find_program(FXC NAMES fxc fxc.exe HINTS ENV WindowsSdkVerBinPath PATH_SUFFIXES x64)
+			if(NOT FXC AND _fxc_latest)
+				set(FXC ${_fxc_latest} CACHE FILEPATH "fxc" FORCE)
+			endif()
+		endif()
+		if(NOT FXC)
+			message(FATAL_ERROR "fxc.exe が見つかりません（Windows SDK が必要）。-DFXC=... で指定してください")
+		endif()
+		message(STATUS "fxc: ${FXC}")
+	endif()
+
+	set(AF2_SHADER_HEADERS)
+	foreach(name ${AF2_SHADERS})
+		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${name}.hlsl)
+		set(out ${AF2_SHADER_DIR}/${name}.h)
+		if(name MATCHES "_cs$")
+			set(profile cs_5_0)
+			set(entry csmain)
+		else()
+			set(profile ps_5_0)
+			set(entry psmain)
+		endif()
+		if(AF2_FAKE_SHADERS)
+			file(WRITE ${out} "#pragma once\nconst BYTE g_${name}[] = { 0 };\n")
+		else()
+			# シェーダーリフレクションをSDKが使うので、/Qstrip_reflect は付けない
+			add_custom_command(
+				OUTPUT ${out}
+				COMMAND ${FXC} /nologo /T ${profile} /E ${entry} /O3 /WX /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
+				DEPENDS ${src}
+				COMMENT "fxc ${name}.hlsl"
+				VERBATIM)
+		endif()
+		list(APPEND AF2_SHADER_HEADERS ${out})
+	endforeach()
+
+	configure_file(src/plugin/version.h.in ${CMAKE_BINARY_DIR}/generated/af2_version.h @ONLY)
+
+	add_library(AutoFill2 SHARED
+		src/plugin/main.cpp
+		src/plugin/items.cpp
+		src/plugin/buttons.cpp
+		src/plugin/anchors.cpp
+		src/plugin/gpu.cpp
+		src/plugin/diag.cpp
+		src/plugin/log.cpp
+		src/plugin/proc_video.cpp
+		${AF2_SHADER_HEADERS}
+	)
+	target_include_directories(AutoFill2 PRIVATE
+		src
+		${CMAKE_BINARY_DIR}/generated
+	)
+	# SDKのヘッダーの警告は出さない
+	target_include_directories(AutoFill2 SYSTEM PRIVATE third_party/aviutl2_sdk)
+	target_compile_definitions(AutoFill2 PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN AF2_DIAG=$<BOOL:${AF2_DIAG}>)
+	target_link_libraries(AutoFill2 PRIVATE af2core)
+	if(MINGW)
+		target_link_options(AutoFill2 PRIVATE -static -static-libgcc -static-libstdc++)
+	endif()
+endif()

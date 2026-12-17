@@ -1,0 +1,6 @@
+AutoFill2（仮名） v{version}
+
+絵柄に沿って、始点から塗りが伸びていくアニメーションを作るフィルタです。
+開発中の版です。「フィルタ効果の追加」から「AutoFill2」を選んでください。
+
+https://github.com/yumditto/AviUtl2_AutoFill-v2

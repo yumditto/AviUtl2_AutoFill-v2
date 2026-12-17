@@ -1,0 +1,60 @@
+# Windows でプラグインをビルドし、.au2pkg.zip を作る（PRごとに成果物として付ける）
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AU2_VERSION: "0.11.3"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: core のテスト（MSVC）
+        shell: pwsh
+        run: |
+          cmake -S . -B build-tests -A x64 -DAF2_BUILD_PLUGIN=OFF
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build-tests --config Release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ctest --test-dir build-tests -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: aviutl2-cli を入れる
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "au2"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $url = "https://github.com/sevenc-nanashi/aviutl2-cli/releases/download/$env:AU2_VERSION/au2-v$env:AU2_VERSION-x86_64-pc-windows-msvc.tgz"
+          Invoke-WebRequest -Uri $url -OutFile (Join-Path $dir "au2.tgz")
+          tar -xzf (Join-Path $dir "au2.tgz") -C $dir
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+      - name: 版の文字列
+        id: ver
+        shell: pwsh
+        run: |
+          $sha = "${{ github.event.pull_request.head.sha || github.sha }}".Substring(0, 7)
+          "version=0.0.1-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: ビルドとパッケージ（au2 release）
+        shell: pwsh
+        run: |
+          au2 release --set-version "${{ steps.ver.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoFill2-v${{ steps.ver.outputs.version }}
+          path: release/*.au2pkg.zip
+          if-no-files-found: error

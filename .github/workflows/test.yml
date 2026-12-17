@@ -1,0 +1,33 @@
+# Linux で core の単体テストを動かし、確認用のPNGを成果物として残す
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ビルドとテスト
+        run: |
+          cmake -S . -B build -DAF2_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: PNG を集める
+        run: |
+          mkdir -p png
+          cp build/*.png png/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: png-${{ github.event.pull_request.head.sha || github.sha }}
+          path: png/

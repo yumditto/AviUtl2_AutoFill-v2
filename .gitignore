@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/release/
+/.aviutl2-cli/
+/out/
+.vs/
+*.user
