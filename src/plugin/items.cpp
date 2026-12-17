@@ -7,6 +7,10 @@
 
 #include "buttons.h"
 
+#ifndef AF2_ITEMS_VARIANT
+#define AF2_ITEMS_VARIANT 0
+#endif
+
 namespace af2::ui {
 
 namespace {
@@ -87,6 +91,7 @@ public:
 	void** finish() {
 		// 非表示ルールは最後にまとめて並べる
 		for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
+		apply_variant();
 		list_.push_back(nullptr);
 		return list_.data();
 	}
@@ -94,6 +99,49 @@ public:
 	int count() const { return static_cast<int>(list_.size()) - 1; }
 
 private:
+	// 起動時に落ちる原因を絞り込むための版（AF2_ITEMS_VARIANT、0 = すべて）
+	//   1：項目なし  2：基本グループだけ（トラックグループと非表示ルールなし）
+	//   3：全項目、トラックグループを普通のトラックに分け、非表示ルールなし
+	//   4：全項目、非表示ルールなし  5：全項目、非表示ルールは1項目に1つだけ
+	void apply_variant() {
+		const int variant = AF2_ITEMS_VARIANT;
+		if (variant == 0) return;
+		struct Head {
+			LPCWSTR type;
+			LPCWSTR name;
+		};
+		auto type_of = [](void* p) { return std::wstring(static_cast<Head*>(p)->type); };
+		std::vector<void*> out;
+		std::vector<std::wstring> ruled;
+		int groups = 0;
+		for (void* p : list_) {
+			std::wstring t = type_of(p);
+			if (variant == 1) break;
+			if (variant == 2) {
+				if (t == L"group" && ++groups >= 2) break;
+				if (t == L"trackgroup" || t == L"hiderule") continue;
+				out.push_back(p);
+				continue;
+			}
+			if (t == L"hiderule") {
+				if (variant == 3 || variant == 4) continue;
+				std::wstring target = static_cast<FILTER_ITEM_HIDE_RULE*>(p)->name;
+				bool dup = false;
+				for (auto& r : ruled) dup = dup || r == target;
+				if (dup) continue;
+				ruled.push_back(target);
+				out.push_back(p);
+				continue;
+			}
+			if (t == L"trackgroup" && variant == 3) {
+				for (auto** tr = static_cast<FILTER_ITEM_TRACK_GROUP*>(p)->tracks; *tr; tr++) out.push_back(*tr);
+				continue;
+			}
+			out.push_back(p);
+		}
+		list_ = std::move(out);
+	}
+
 	struct Rule {
 		LPCWSTR target;
 		LPCWSTR condition;
