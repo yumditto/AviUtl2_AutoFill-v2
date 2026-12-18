@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.2.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.3.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -23,12 +23,14 @@ endif()
 # core：OSに依存しない部分
 add_library(af2core STATIC
 	src/core/arrival.cpp
+	src/core/distance.cpp
 	src/core/fmm.cpp
 	src/core/half.cpp
 	src/core/hash.cpp
 	src/core/margin.cpp
 	src/core/noise.cpp
 	src/core/seeds.cpp
+	src/core/speed_map.cpp
 	src/core/speed_table.cpp
 )
 target_include_directories(af2core PUBLIC src)
@@ -66,6 +68,16 @@ if(AF2_BUILD_TESTS)
 		"-100,-100,4,0;100,-100,4,0.5;-100,100,4,1;100,100,4,1.5;0,0,20,2" 100 150 30 3)
 	add_test(NAME arrival_noise COMMAND af2cli arrival-noise ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s2_noise 2 4 80 100 1 0 100 100 30 3)
 	set_tests_properties(arrival_points arrival_noise PROPERTIES DEPENDS cli_square)
+	# S3：速度マップ（影響度0・100・−100、種類ごと）
+	add_test(NAME map_flow COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_circle.png ${CMAKE_BINARY_DIR}/s3_flow flow 100 4 -100 0 150 30 2)
+	add_test(NAME map_flow0 COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_circle.png ${CMAKE_BINARY_DIR}/s3_flow0 flow 0 4 -100 0 150 30 2)
+	add_test(NAME map_flowneg COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_circle.png ${CMAKE_BINARY_DIR}/s3_flowneg flow -100 4 -100 0 150 30 2)
+	add_test(NAME map_border COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_maze.png ${CMAKE_BINARY_DIR}/s3_border border 100 4 -150 -150 400 30 2)
+	add_test(NAME map_turb COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s3_turb turb 100 4 0 0 150 30 2)
+	add_test(NAME map_all COMMAND af2cli arrival-map ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s3_all border,flow,turb 100 4 0 0 150 30 2)
+	set_tests_properties(map_flow map_flow0 map_flowneg PROPERTIES DEPENDS cli_circle400)
+	set_tests_properties(map_border PROPERTIES DEPENDS cli_maze)
+	set_tests_properties(map_turb map_all PROPERTIES DEPENDS cli_square)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check

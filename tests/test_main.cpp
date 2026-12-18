@@ -11,11 +11,13 @@
 #include "core/float_pack.h"
 #include "core/hash.h"
 #include "core/arrival.h"
+#include "core/distance.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/margin.h"
 #include "core/noise.h"
 #include "core/seeds.h"
+#include "core/speed_map.h"
 #include "core/speed_table.h"
 
 namespace {
@@ -352,6 +354,101 @@ TEST(pack_seed_strength_in_alpha) {
 	af2::pack_arrival(t, f, p, &s);
 	CHECK(af2::half_to_float(p.data[3]) == 1.0f);
 	CHECK(af2::half_to_float(p.data[7]) == 2.0f);
+}
+
+
+//----------------------------------------------------------------------
+// S3：速度マップ
+
+TEST(distance_transform_matches_brute_force) {
+	const int w = 37, h = 23;
+	af2::Image<uint8_t> marked(w, h, 0);
+	uint32_t x = 99u;
+	for (auto& p : marked.pixels) {
+		x = x * 1664525u + 1013904223u;
+		p = (x >> 24) < 8;
+	}
+	af2::ImageF d;
+	af2::distance_to_marked(marked, d);
+	double worst = 0.0;
+	for (int j = 0; j < h; j++) {
+		for (int i = 0; i < w; i++) {
+			double best = 1e9;
+			for (int b = 0; b < h; b++)
+				for (int a = 0; a < w; a++)
+					if (marked.at(a, b)) best = std::min(best, std::hypot(a - i, b - j));
+			worst = std::max(worst, std::fabs(best - d.at(i, j)));
+		}
+	}
+	CHECK(worst < 1e-3);
+	// 内側から外までの距離（端も外と見なす）
+	af2::Image<uint8_t> inside(9, 9, 1);
+	af2::distance_to_outside(inside, d);
+	CHECK(std::fabs(d.at(4, 4) - 5.0f) < 1e-4f);
+	CHECK(std::fabs(d.at(0, 4) - 1.0f) < 1e-4f);
+}
+
+TEST(blur_keeps_constant_and_sum) {
+	af2::ImageF a(30, 20, 0.7f);
+	af2::blur(a, 6.0);
+	CHECK(std::fabs(a.at(0, 0) - 0.7f) < 1e-5f && std::fabs(a.at(15, 10) - 0.7f) < 1e-5f);
+	af2::ImageF b(41, 41, 0.0f);
+	b.at(20, 20) = 1.0f;
+	af2::blur(b, 6.0);
+	double sum = 0.0;
+	for (float v : b.pixels) sum += v;
+	CHECK(std::fabs(sum - 1.0) < 1e-4);
+	CHECK(b.at(20, 20) < 0.2f && b.at(20, 20) > b.at(26, 20));
+}
+
+TEST(speed_map_formula) {
+	af2::ImageF f(3, 1, 1.0f), m(3, 1);
+	m.pixels = { 1.0f, 0.0f, 0.5f };
+	af2::apply_speed_map(f, m, 100.0);
+	CHECK(f.pixels[0] == 1.0f);
+	CHECK(std::fabs(f.pixels[1] - std::exp(-1.5f)) < 1e-6f);
+	CHECK(std::fabs(f.pixels[2] - std::exp(-0.75f)) < 1e-6f);
+	af2::ImageF g(1, 1, 1.0f), z(1, 1, 0.0f);
+	af2::apply_speed_map(g, z, -100.0);	// マイナスでは黒い所が速い
+	CHECK(g.pixels[0] > 1.0f);
+}
+
+TEST(flow_map_lines_follow_depth) {
+	// 円の中で、深さに沿って筋が lines 本できる（中心から外へ半径方向に1回は 0→1→0 を繰り返す）
+	const int n = 121;
+	af2::ImageF alpha(n, n, 0.0f), luma(n, n, 0.0f), out;
+	for (int y = 0; y < n; y++)
+		for (int x = 0; x < n; x++)
+			if (std::hypot(x - 60.0, y - 60.0) <= 50.0) alpha.at(x, y) = 1.0f;
+	af2::FlowParams p;
+	p.lines = 4;
+	af2::flow_map(alpha, luma, p, out);
+	int rises = 0;
+	float prev = out.at(60, 60);
+	for (int x = 59; x >= 10; x--) {
+		const float v = out.at(x, 60);
+		if (v >= 0.5f && prev < 0.5f) rises++;
+		prev = v;
+	}
+	std::printf("  形に沿う流れ：中心から縁までの筋 %d 本\n", rises);
+	CHECK(rises >= 3 && rises <= 5);
+	for (float v : out.pixels) {
+		if (v < 0.0f || v > 1.0f) {
+			CHECK(false);
+			break;
+		}
+	}
+	CHECK(out.at(0, 0) == 1.0f);  // 形の外は影響なし
+}
+
+TEST(border_slow_is_dark_near_edges) {
+	af2::ImageF alpha(80, 80, 0.0f), out;
+	for (int y = 10; y < 70; y++)
+		for (int x = 10; x < 70; x++) alpha.at(x, y) = 1.0f;
+	af2::border_slow_map(alpha, af2::BorderSlowParams{ 6.0, 2.0 }, out);
+	CHECK(out.at(40, 40) > 0.99f);
+	CHECK(out.at(10, 40) < 0.5f);
+	CHECK(out.at(10, 40) < out.at(16, 40));
 }
 
 int main() {
