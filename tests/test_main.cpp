@@ -1,4 +1,5 @@
 // core の単体テスト（外部ライブラリなし）
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,8 @@
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/margin.h"
+#include "core/noise.h"
+#include "core/seeds.h"
 #include "core/speed_table.h"
 
 namespace {
@@ -262,6 +265,93 @@ TEST(speed_table_integrates) {
 	tb.build({ 0, 0, 0, 30, 30 }, 30.0, 1.0);
 	CHECK(tb.t_at_frame(2) == 0.0);
 	CHECK(tb.sec_at_t(0.0) == 0.0);
+}
+
+
+//----------------------------------------------------------------------
+// S2：始点
+
+// ピクセルごとの始点：早く始まる方から届く。遅い始点でも、そこまで届くのが遅ければ自分の時刻で始まる
+TEST(fmm_initial_image) {
+	af2::ImageF speed(100, 1, 1.0f), init(100, 1, af2::kNever), t;
+	init.at(10, 0) = 0.0f;
+	init.at(90, 0) = 20.0f;
+	af2::fast_marching(speed, {}, t, &init);
+	CHECK(std::fabs(t.at(10, 0) - 0.0f) < 1e-5f);
+	CHECK(std::fabs(t.at(50, 0) - 40.0f) < 1e-3f);	// 左から40
+	CHECK(std::fabs(t.at(90, 0) - 20.0f) < 1e-5f);	// 自分の時刻（左からは80）
+	CHECK(std::fabs(t.at(70, 0) - 40.0f) < 1e-3f);	// 右の始点から20+20、左からは60
+	// 届かない所（F=0）の始点は使わない
+	speed.at(90, 0) = 0.0f;
+	af2::fast_marching(speed, {}, t, &init);
+	CHECK(t.at(90, 0) == af2::kNever);
+}
+
+// 遅延の大きい点に、ほかの点から先に届いたら、早い方の時刻になる（穴が残らない）
+TEST(fmm_late_point_is_overtaken) {
+	af2::ImageF speed(200, 50, 1.0f), t;
+	std::vector<af2::Source> src{ { 20.5, 25.5, 4.0, 0.0 }, { 120.5, 25.5, 20.0, 500.0 } };
+	af2::fast_marching(speed, src, t);
+	CHECK(std::fabs(t.at(120, 25) - 96.0f) < 1.0f);  // 左から 距離100−半径4 で届く（自分の500より早い）
+}
+
+TEST(noise_is_seeded_and_spread) {
+	af2::FractalNoise a(1), b(1), c(2);
+	CHECK(a.fbm(1.3, 2.7, 0.0, 4) == b.fbm(1.3, 2.7, 0.0, 4));
+	CHECK(a.fbm(1.3, 2.7, 0.0, 4) != c.fbm(1.3, 2.7, 0.0, 4));
+	// 0〜1 への広がり（コントラスト100%）
+	std::vector<double> v;
+	for (int j = 0; j < 200; j++)
+		for (int i = 0; i < 200; i++) v.push_back(a.value01(i * 0.05, j * 0.05, 0.0, 4, 100.0));
+	std::sort(v.begin(), v.end());
+	const double p5 = v[v.size() * 5 / 100], p95 = v[v.size() * 95 / 100];
+	std::printf("  ノイズの広がり：5%%点 %.3f、95%%点 %.3f\n", p5, p95);
+	CHECK(p5 < 0.35 && p95 > 0.65);
+	// コントラスト0%なら全部0.5
+	CHECK(a.value01(3.3, 1.1, 0.0, 4, 0.0) == 0.5);
+	// 変化を少し動かすと、値も少しだけ変わる（なめらか）
+	CHECK(std::fabs(a.fbm(1.3, 2.7, 0.0, 4) - a.fbm(1.3, 2.7, 0.001, 4)) < 0.01);
+}
+
+TEST(noise_seeds_bright_starts_first) {
+	af2::NoiseSeedParams p;
+	p.duration = 2.0;
+	af2::ImageF init, strength;
+	af2::noise_seeds(64, 64, p, [](double sec) { return sec * 100.0; }, init, strength);
+	for (size_t i = 0; i < init.pixels.size(); i++) {
+		const double expect = (1.0 - strength.pixels[i]) * 2.0 * 100.0;
+		if (std::fabs(init.pixels[i] - expect) > 1e-3) {
+			CHECK(false);
+			break;
+		}
+	}
+	// 位置を動かすと模様が同じだけ動く
+	af2::NoiseSeedParams q = p;
+	q.offset_x = 5.0;
+	af2::ImageF init2, strength2;
+	af2::noise_seeds(64, 64, q, [](double sec) { return sec * 100.0; }, init2, strength2);
+	CHECK(std::fabs(strength2.at(20, 10) - strength.at(15, 10)) < 1e-6f);
+}
+
+TEST(layer_seeds_center_aligned) {
+	af2::ImageF value(20, 20, 0.0f), init, strength;
+	value.at(10, 10) = 1.0f;  // レイヤー画像の中心
+	af2::layer_seeds(40, 30, value, init, strength);
+	CHECK(init.at(20, 15) == 0.0f);	 // こちらの画像の中心
+	CHECK(strength.at(20, 15) == 1.0f);
+	CHECK(init.at(0, 0) == af2::kNever);
+	int count = 0;
+	for (float v : init.pixels) count += v == 0.0f;
+	CHECK(count == 1);
+}
+
+TEST(pack_seed_strength_in_alpha) {
+	af2::ImageF t(2, 1, 1.0f), f(2, 1, 1.0f), s(2, 1, 0.0f);
+	s.pixels[1] = 1.0f;
+	af2::PackedArrival p;
+	af2::pack_arrival(t, f, p, &s);
+	CHECK(af2::half_to_float(p.data[3]) == 1.0f);
+	CHECK(af2::half_to_float(p.data[7]) == 2.0f);
 }
 
 int main() {

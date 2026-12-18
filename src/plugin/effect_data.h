@@ -38,6 +38,7 @@ struct EffectData {
 	std::map<int, ArrivalCache> arrival;  // キー：個別オブジェクトの番号
 	SpeedCache speed;
 	uint64_t use_counter = 0;
+	int last_layer = -1, last_layer_state = -2;  // レイヤー始点のログ用
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
 };
 

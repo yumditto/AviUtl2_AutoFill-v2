@@ -61,9 +61,9 @@ inline float half_to_float(uint16_t h) {
 }
 
 // T と F を GPU に渡す形（1ピクセル = 16bit × 4）
-//   R = hi、G = lo × kLoScale、B = F、A = 1
+//   R = hi、G = lo × kLoScale、B = F、A = 1 + 始点の強さ（0〜1。確認表示用）
 //   T = (hi + G / kLoScale) × scale。届かない所は R = kNeverMark
-// アルファを1にするのは、送るときの乗算済みへの変換で値が変わらないようにするため（docs/05 #1）
+// HF64 で送ると乗算済みへの変換はない（実機、docs/05 #17）
 constexpr float kLoScale = 2048.0f;
 constexpr float kNeverMark = 4.0f;
 
@@ -72,7 +72,7 @@ struct PackedArrival {
 	float scale = 1.0f;			 // T を 0〜1 に直すときの割る数
 };
 
-void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out);
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr);
 // 1ピクセルを戻す（テスト用。シェーダーと同じ計算）
 float unpack_arrival_t(const PackedArrival& p, size_t pixel);
 

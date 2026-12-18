@@ -27,6 +27,8 @@ add_library(af2core STATIC
 	src/core/half.cpp
 	src/core/hash.cpp
 	src/core/margin.cpp
+	src/core/noise.cpp
+	src/core/seeds.cpp
 	src/core/speed_table.cpp
 )
 target_include_directories(af2core PUBLIC src)
@@ -59,6 +61,11 @@ if(AF2_BUILD_TESTS)
 	set_tests_properties(arrival_circle PROPERTIES DEPENDS cli_circle400)
 	set_tests_properties(arrival_square PROPERTIES DEPENDS cli_square)
 	set_tests_properties(arrival_maze arrival_maze_border50 PROPERTIES DEPENDS cli_maze)
+	# S2：点5個と遅延、ノイズ始点
+	add_test(NAME arrival_points COMMAND af2cli arrival-points ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s2_points
+		"-100,-100,4,0;100,-100,4,0.5;-100,100,4,1;100,100,4,1.5;0,0,20,2" 100 150 30 3)
+	add_test(NAME arrival_noise COMMAND af2cli arrival-noise ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s2_noise 2 4 80 100 1 0 100 100 30 3)
+	set_tests_properties(arrival_points arrival_noise PROPERTIES DEPENDS cli_square)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check

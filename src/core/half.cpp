@@ -6,7 +6,7 @@
 
 namespace af2 {
 
-void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out) {
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength) {
 	const size_t n = t.pixels.size();
 	float t_max = 0.0f;
 	for (float v : t.pixels)
@@ -14,7 +14,6 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out) {
 	out.scale = t_max > 1e-6f ? t_max : 1.0f;
 	out.data.resize(n * 4);
 	const double inv = 1.0 / out.scale;
-	const uint16_t one = float_to_half(1.0f);
 	for (size_t i = 0; i < n; i++) {
 		uint16_t* p = &out.data[i * 4];
 		const float v = t.pixels[i];
@@ -29,7 +28,8 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out) {
 			p[1] = float_to_half(static_cast<float>(rest * kLoScale));
 		}
 		p[2] = float_to_half(i < speed.pixels.size() ? speed.pixels[i] : 0.0f);
-		p[3] = one;
+		const float s = seed_strength && i < seed_strength->pixels.size() ? seed_strength->pixels[i] : 0.0f;
+		p[3] = float_to_half(1.0f + std::clamp(s, 0.0f, 1.0f));
 	}
 }
 

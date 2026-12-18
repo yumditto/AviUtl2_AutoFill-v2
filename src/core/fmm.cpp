@@ -27,7 +27,7 @@ struct Axis {
 
 } // namespace
 
-FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out) {
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
@@ -40,7 +40,8 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 	auto& T = out.pixels;
 	const auto& F = speed.pixels;
 
-	// 始点：半径＋1px の中は、中心からの距離で直接決めて確定にする
+	// 始点：半径＋1px の中は、中心からの距離で直接決めて候補にする。
+	// 確定にはしない（遅延の大きい点に、ほかの点から先に届いたら、早い方を使う）
 	for (const auto& s : sources) {
 		const double reach = std::max(s.radius, 0.0) + 1.0;
 		const int x0 = std::max(0, static_cast<int>(std::floor(s.x - reach)));
@@ -57,12 +58,22 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 				const double t = s.t0 + std::max(0.0, d - s.radius) / f;
 				if (t < T[i]) {
 					T[i] = static_cast<float>(t);
-					state[i] = kKnown;
+					state[i] = kTrial;
+					heap.push(Entry{ T[i], static_cast<int>(i) });
 				}
 			}
 		}
 	}
-	// 確定した点の隣を候補にする
+	// ピクセルごとの始点は「候補」として入れる（隣から早く届けば、そちらが勝つ）
+	if (initial && initial->width == w && initial->height == h) {
+		for (size_t i = 0; i < n; i++) {
+			const float t0 = initial->pixels[i];
+			if (t0 == kNever || !(F[i] > 0.0f) || !(t0 < T[i])) continue;
+			T[i] = t0;
+			state[i] = kTrial;
+			heap.push(Entry{ t0, static_cast<int>(i) });
+		}
+	}
 	auto solve = [&](int x, int y) -> double {
 		const size_t i = out.index(x, y);
 		const double f = F[i];
@@ -143,10 +154,6 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 			}
 		}
 	};
-	for (int y = 0; y < h; y++)
-		for (int x = 0; x < w; x++)
-			if (state[out.index(x, y)] == kKnown) push_neighbors(x, y);
-
 	while (!heap.empty()) {
 		const Entry e = heap.top();
 		heap.pop();
