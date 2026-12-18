@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "core/half.h"
 #include "core/speed_table.h"
@@ -19,6 +20,7 @@ struct ArrivalCache {
 	int width = 0, height = 0;
 	PackedArrival packed;	   // GPU に送る形
 	float visible_t_max = 0;  // 見えている所の T の最大（進行度の100%）
+	std::vector<uint16_t> map_half;  // 速度マップ（0〜1、half。確認表示用。マップが無ければ空）
 	uint64_t last_used = 0;
 };
 
@@ -38,7 +40,7 @@ struct EffectData {
 	std::map<int, ArrivalCache> arrival;  // キー：個別オブジェクトの番号
 	SpeedCache speed;
 	uint64_t use_counter = 0;
-	int last_layer = -1, last_layer_state = -2;  // レイヤー始点のログ用
+	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
 };
 

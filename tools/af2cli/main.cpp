@@ -11,6 +11,8 @@
 //   af2cli arrival-points <in.png> <out_prefix> "x,y,半径,遅延;…" [border speed fps seconds]   点を複数
 //   af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]
 //         ノイズ始点。<prefix>_seeds.png に始点の強さ（赤）も出す
+//   af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]
+//         速度マップ。<prefix>_map.png に掛け合わせたマップ（白が速い）
 //
 // 段階が進むごとに、T・速度マップ・ブリッジ・塗りの連番などのコマンドを足す
 #include <algorithm>
@@ -28,6 +30,7 @@
 #include "core/half.h"
 #include "core/image.h"
 #include "core/seeds.h"
+#include "core/speed_map.h"
 #include "core/speed_table.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -298,6 +301,62 @@ int cmd_arrival_noise(int argc, char** argv) {
 	return write_outputs(img, alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
 }
 
+// 速度マップ：kinds は "border,flow,turb" のように並べる。<prefix>_map.png（白黒）と T・各秒
+int cmd_arrival_map(int argc, char** argv) {
+	if (argc < 5) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const std::string kinds = argv[4];
+	const double influence = arg(5, 100.0);
+	const int lines = static_cast<int>(arg(6, 4.0));
+	const double px = arg(7, 0.0), py = arg(8, 0.0), speed = arg(9, 200.0), fps = arg(10, 30.0);
+	const int seconds = static_cast<int>(arg(11, 3.0));
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::ImageF alpha = alpha_of(img), luma(img.width, img.height), f, t, m, map;
+	for (size_t i = 0; i < img.pixels.size(); i++) {
+		const auto& p = img.pixels[i];
+		luma.pixels[i] = (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f;
+	}
+	if (kinds.find("border") != std::string::npos) {
+		af2::border_slow_map(alpha, af2::BorderSlowParams{}, map);
+		af2::multiply_into(m, map);
+	}
+	if (kinds.find("edges") != std::string::npos) {
+		af2::FlowParams fp;
+		fp.outline = af2::Outline::Edges;
+		fp.lines = lines;
+		af2::flow_map(alpha, luma, fp, map);
+		af2::multiply_into(m, map);
+	} else if (kinds.find("flow") != std::string::npos) {
+		af2::FlowParams fp;
+		fp.lines = lines;
+		af2::flow_map(alpha, luma, fp, map);
+		af2::multiply_into(m, map);
+	}
+	if (kinds.find("turb") != std::string::npos) {
+		af2::turbulence_map(img.width, img.height, af2::TurbulenceParams{}, map);
+		af2::multiply_into(m, map);
+	}
+	af2::speed_from_alpha(alpha, 1.0, f);
+	af2::apply_speed_map(f, m, influence);
+	if (!m.empty()) {
+		af2::ImageRgba8 out(img.width, img.height);
+		for (size_t i = 0; i < m.pixels.size(); i++) {
+			const auto v = static_cast<uint8_t>(std::lround(std::clamp(m.pixels[i], 0.0f, 1.0f) * 255.0f));
+			out.pixels[i] = af2::Rgba8{ v, v, v, 255 };
+		}
+		if (!save_png((std::string(argv[3]) + "_map.png").c_str(), out)) return 1;
+	}
+	af2::Source s{ px + img.width * 0.5, py + img.height * 0.5, 4.0, 0.0 };
+	af2::snap_to_opaque(alpha, s.x, s.y);
+	auto st = af2::fast_marching(f, { s }, t);
+	std::printf("%dx%d 速度マップ[%s] 影響度 %.0f%% 届いた %d px、Tの最大 %.1f\n", img.width, img.height, kinds.c_str(), influence, st.known,
+				st.t_max);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	return write_outputs(img, alpha, t, f, nullptr, argv[3], table, seconds, true) ? 0 : 1;
+}
+
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
@@ -308,7 +367,8 @@ void usage() {
 				 "  af2cli gen-maze <out.png> <cells> <cell_px> <seed>\n"
 				 "  af2cli arrival <in.png> <out_prefix> [x y radius border speed fps seconds aa]\n"
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
-				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n");
+				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
+				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n");
 }
 
 } // namespace
@@ -328,6 +388,7 @@ int main(int argc, char** argv) {
 	else if (cmd == "arrival") rc = cmd_arrival(argc, argv);
 	else if (cmd == "arrival-points") rc = cmd_arrival_points(argc, argv);
 	else if (cmd == "arrival-noise") rc = cmd_arrival_noise(argc, argv);
+	else if (cmd == "arrival-map") rc = cmd_arrival_map(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }

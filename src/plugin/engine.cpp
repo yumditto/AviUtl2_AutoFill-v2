@@ -19,6 +19,7 @@
 #include "core/hash.h"
 #include "core/image.h"
 #include "core/seeds.h"
+#include "core/speed_map.h"
 #include "core/speed_table.h"
 #include "effect_data.h"
 #include "items.h"
@@ -48,6 +49,14 @@ struct Settings {
 	int layer = 0;	// 0 = なし
 	int layer_channel = ui::kChannelAlpha;
 	double border = 1.0;  // 0〜1
+	// 速度マップ
+	double map_influence = 100.0;
+	bool map_border = false, map_flow = true, map_turbulence = false;
+	BorderSlowParams border_slow;
+	FlowParams flow;
+	TurbulenceParams turbulence;
+	int map_layer = 0;
+	int map_channel = ui::kChannelLuma;
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -76,6 +85,27 @@ Settings read_settings() {
 	s.layer = static_cast<int>(std::lround(ui.source_layer->value));
 	s.layer_channel = ui.source_channel->value;
 	s.border = ui.border_strength->value / 100.0;
+	s.map_influence = ui.map_influence->value;
+	s.map_border = ui.map_border->value;
+	s.map_flow = ui.map_flow->value;
+	s.map_turbulence = ui.map_turbulence->value;
+	s.border_slow = BorderSlowParams{ ui.map_border_blur->value, ui.map_border_erode->value };
+	s.flow.outline = ui.flow_outline->value == ui::kOutlineEdges ? Outline::Edges : Outline::Alpha;
+	s.flow.threshold = ui.flow_threshold->value / 100.0;
+	s.flow.smoothness = ui.flow_smoothness->value;
+	s.flow.lines = static_cast<int>(std::lround(ui.flow_lines->value));
+	s.flow.line_width = ui.flow_line_width->value / 100.0;
+	s.flow.inset = ui.flow_inset->value;
+	s.flow.softness = ui.flow_softness->value / 100.0;
+	s.flow.invert = ui.flow_invert->value;
+	s.turbulence.complexity = static_cast<int>(std::lround(ui.turb_complexity->value));
+	s.turbulence.evolution = ui.turb_evolution->value;
+	s.turbulence.scale = ui.turb_scale->value;
+	s.turbulence.brightness = ui.turb_brightness->value / 100.0;
+	s.turbulence.contrast = ui.turb_contrast->value;
+	s.turbulence.seed = static_cast<uint32_t>(std::lround(std::max(ui.turb_seed->value, 0.0)));
+	s.map_layer = static_cast<int>(std::lround(ui.map_layer->value));
+	s.map_channel = ui.map_channel->value;
 	s.exposure = ui.exposure->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
@@ -186,10 +216,16 @@ void mark_disk(ImageF& img, double cx, double cy, double r) {
 
 // 別レイヤーの画像を読む。値はアルファ、または輝度×アルファ（0〜1）
 // layer は画面に出ているレイヤー番号（1始まり）。"layer:N" の N は0始まりなので1を引く（docs/05 #12）
-bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int layer, int channel, ImageF& value, uint64_t& hash) {
+// purpose：0 = 始点、1 = 速度マップ、2 = ブリッジ（ログとリソース名を分ける）
+enum LayerPurpose { kLayerSource = 0, kLayerSpeedMap = 1, kLayerBridge = 2 };
+
+bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int channel, ImageF& value, uint64_t& hash) {
+	static const wchar_t* const kLabels[3] = { L"レイヤー始点", L"速度マップのレイヤー", L"ブリッジのレイヤー" };
+	static const LPCWSTR kResources[3] = { L"resource:af2_layer_src", L"resource:af2_layer_map", L"resource:af2_layer_bridge" };
+	const wchar_t* label = kLabels[purpose];
 	wchar_t name[32];
 	std::swprintf(name, 32, L"layer:%d", layer - 1);
-	const LPCWSTR kRes = L"resource:af2_layer";
+	const LPCWSTR kRes = kResources[purpose];
 	int lw = 0, lh = 0;
 	bool ok = v->copy_image_resource(kRes, name) && v->get_image_resource_size(kRes, &lw, &lh) && lw > 0 && lh > 0;
 	std::vector<PIXEL_RGBA> px;
@@ -200,12 +236,11 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int layer, int channel, Ima
 	v->release_image_resource(kRes);
 	// レイヤー番号の基準は未確認（docs/05 #12）。読めたかどうかと大きさを、変わったときだけログに出す
 	const int state = ok ? lw * 100000 + lh : -1;
-	if (d->last_layer != layer || d->last_layer_state != state) {
-		d->last_layer = layer;
-		d->last_layer_state = state;
-		if (ok) log::info(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読んだ（%dx%d）。object->layer=%d", layer, name, lw, lh,
-						  v->object->layer);
-		else log::warn(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読めない。object->layer=%d", layer, name, v->object->layer);
+	if (d->last_layer[purpose] != layer || d->last_layer_state[purpose] != state) {
+		d->last_layer[purpose] = layer;
+		d->last_layer_state[purpose] = state;
+		if (ok) log::info(L"[AutoFill2] %ls：レイヤー%d（\"%ls\"）を読んだ（%dx%d）", label, layer, name, lw, lh);
+		else log::warn(L"[AutoFill2] %ls：レイヤー%d（\"%ls\"）を読めない", label, layer, name);
 	}
 	if (!ok) return false;
 	value = ImageF(lw, lh);
@@ -270,9 +305,48 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(s.layer);
 		hs.add(s.layer_channel);
 		uint64_t layer_hash = 0;
-		const bool ok = s.layer > 0 && read_layer(v, d, s.layer, s.layer_channel, layer_value, layer_hash);
+		const bool ok = s.layer > 0 && read_layer(v, d, kLayerSource, s.layer, s.layer_channel, layer_value, layer_hash);
 		hs.add(ok);
 		hs.add(layer_hash);
+	}
+	// 速度マップ
+	hs.add(s.map_influence);
+	hs.add(s.map_border);
+	hs.add(s.map_flow);
+	hs.add(s.map_turbulence);
+	if (s.map_border) {
+		hs.add(s.border_slow.blur);
+		hs.add(s.border_slow.erode);
+	}
+	if (s.map_flow) {
+		const auto& f = s.flow;
+		hs.add(f.outline);
+		hs.add(f.threshold);
+		hs.add(f.smoothness);
+		hs.add(f.lines);
+		hs.add(f.line_width);
+		hs.add(f.inset);
+		hs.add(f.softness);
+		hs.add(f.invert);
+		if (f.outline == Outline::Edges) hs.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));	// 輝度も使う
+	}
+	if (s.map_turbulence) {
+		const auto& t = s.turbulence;
+		hs.add(t.complexity);
+		hs.add(t.evolution);
+		hs.add(t.scale);
+		hs.add(t.brightness);
+		hs.add(t.contrast);
+		hs.add(t.seed);
+	}
+	ImageF map_layer_value;
+	hs.add(s.map_layer);
+	if (s.map_layer > 0) {
+		uint64_t h2 = 0;
+		const bool ok = read_layer(v, d, kLayerSpeedMap, s.map_layer, s.map_channel, map_layer_value, h2);
+		hs.add(ok);
+		hs.add(h2);
+		hs.add(s.map_channel);
 	}
 	const uint64_t key = hs.value();
 
@@ -282,6 +356,35 @@ bool render(FILTER_PROC_VIDEO* v) {
 		ImageF alpha(w, h), speed, t, initial, strength;
 		for (size_t i = 0; i < alpha8.size(); i++) alpha.pixels[i] = alpha8[i] / 255.0f;
 		speed_from_alpha(alpha, s.border, speed);
+		// 速度マップ：オンにした種類を掛け合わせて F に掛ける
+		ImageF m, map;
+		if (s.map_border) {
+			border_slow_map(alpha, s.border_slow, map);
+			multiply_into(m, map);
+		}
+		if (s.map_flow) {
+			ImageF luma(w, h);
+			for (size_t i = 0; i < pixels.size(); i++) {
+				const auto& p = pixels[i];
+				luma.pixels[i] = (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * (p.a / 255.0f);
+			}
+			flow_map(alpha, luma, s.flow, map);
+			multiply_into(m, map);
+		}
+		if (s.map_turbulence) {
+			turbulence_map(w, h, s.turbulence, map);
+			multiply_into(m, map);
+		}
+		if (!map_layer_value.empty()) {
+			layer_map(w, h, map_layer_value, map);
+			multiply_into(m, map);
+		}
+		apply_speed_map(speed, m, s.map_influence);
+		c.map_half.clear();
+		if (!m.empty()) {
+			c.map_half.resize(m.pixels.size());
+			for (size_t i = 0; i < m.pixels.size(); i++) c.map_half[i] = float_to_half(std::clamp(m.pixels[i], 0.0f, 1.0f));
+		}
 		std::vector<Source> sources;
 		int moved = 0;
 		if (s.source == ui::kSourcePoints) {
@@ -327,7 +430,16 @@ bool render(FILTER_PROC_VIDEO* v) {
 		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
 		return false;
 	}
-	if (!v->set_image_resource_data(kArrival, c.packed.data.data(), w, h, w * 8, INPUT_PIXEL_FORMAT::HF64)) {
+	// 速度マップの表示では B（F）を速度マップに入れ替えて送る（マップが無いときは1＝白）
+	const uint16_t* upload = c.packed.data.data();
+	std::vector<uint16_t> map_upload;
+	if (s.view == ui::kViewSpeedMap) {
+		map_upload = c.packed.data;
+		const uint16_t one = float_to_half(1.0f);
+		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) map_upload[i * 4 + 2] = c.map_half.empty() ? one : c.map_half[i];
+		upload = map_upload.data();
+	}
+	if (!v->set_image_resource_data(kArrival, upload, w, h, w * 8, INPUT_PIXEL_FORMAT::HF64)) {
 		log::warn(L"[AutoFill2] 描画：Tの送信に失敗");
 		v->release_image_resource(kSrc);
 		return false;
@@ -335,7 +447,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct Params {
 		float t_now, t_scale, t_vis_max;
 		int view, antialias, unused[3];
-	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : 0, s.antialias ? 1 : 0,
+	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 0, s.antialias ? 1 : 0,
 				 { 0, 0, 0 } };
 	static_assert(sizeof(Params) % 16 == 0, "constant buffer size");
 	LPCWSTR resources[] = { kSrc, kArrival };
