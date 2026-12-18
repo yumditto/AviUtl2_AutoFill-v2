@@ -17,7 +17,7 @@ float3 band_color(float u) {
 	float b = floor(saturate(u) * 10.0) / 10.0;
 	float h = b * 5.0;
 	float3 c = saturate(float3(abs(h - 3.0) - 1.0, 2.0 - abs(h - 2.0), 2.0 - abs(h - 4.0)));
-	return c * ((int(saturate(u) * 10.0) % 2) ? 0.8 : 1.0);
+	return c * (((uint(saturate(u) * 10.0) & 1u) != 0u) ? 0.8 : 1.0);
 }
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {
