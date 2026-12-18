@@ -27,6 +27,7 @@
 
 #include "core/arrival.h"
 #include "core/bridge.h"
+#include "core/fill.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
@@ -425,6 +426,82 @@ int cmd_arrival_bridge(int argc, char** argv) {
 	return reached == visible || !use_auto ? 0 : 3;
 }
 
+// 塗り1の見本の連番（シェーダーと同じ計算を CPU で。src/core/fill.cpp）
+// mode：color / trail / order / fit / original。frames 枚を 0〜seconds 秒で等分して書く。黒の上に重ねる
+int cmd_fill_seq(int argc, char** argv) {
+	if (argc < 5) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const std::string mode = argv[4];
+	const double px = arg(5, 0.0), py = arg(6, 0.0), speed = arg(7, 200.0), duration = arg(8, 1.0), edge_blur = arg(9, 0.0);
+	const double seconds = arg(10, 3.0);
+	const int frames = static_cast<int>(arg(11, 4.0));
+	const double fps = 30.0;
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::ImageF alpha = alpha_of(img), f, t;
+	std::vector<af2::Segment> segs;
+	af2::ImageF reach = alpha, bridge(img.width, img.height, 0.0f);
+	af2::auto_bridges(reach, 0.0, segs);
+	af2::draw_segments(segs, 3.0, bridge);
+	af2::add_bridge(reach, bridge);
+	af2::speed_from_alpha(reach, 1.0, f);
+	af2::Source src{ px + img.width * 0.5, py + img.height * 0.5, 4.0, 0.0 };
+	af2::snap_to_opaque(reach, src.x, src.y);
+	af2::fast_marching(f, { src }, t);
+	af2::PackedArrival packed;
+	af2::pack_arrival(t, f, packed);
+	const float t_min = af2::visible_t_min(alpha, t), t_vis_max = af2::visible_t_max(alpha, t);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	af2::SecTable sec;
+	af2::build_sec_table([&](double tv) { return table.sec_at_t(tv); }, packed.scale, 1024, sec);
+	// GPU に送るのと同じく、秒の表も16bit2つに分けて戻す
+	for (auto& v : sec.sec) {
+		uint16_t hi, lo;
+		af2::split_half(v / sec.sec_scale, hi, lo);
+		v = (af2::half_to_float(hi) + af2::half_to_float(lo) / af2::kLoScale) * sec.sec_scale;
+	}
+	// 赤 → 黄 → 水色（見やすい3色。AutoFillの色ではない）
+	std::vector<float> lut;
+	af2::build_gradient_lut({ { 0.0f, 1.0f, 0.2f, 0.1f, 1.0f }, { 0.5f, 1.0f, 0.9f, 0.2f, 1.0f }, { 1.0f, 0.2f, 0.8f, 1.0f, 1.0f } }, 256, lut);
+	const af2::Mapping mapping = mode == "order" ? af2::Mapping::Order : mode == "fit" ? af2::Mapping::Fit : af2::Mapping::Trail;
+	const bool gradient = mode == "trail" || mode == "order" || mode == "fit";
+	for (int k = 0; k < frames; k++) {
+		const double now = frames > 1 ? seconds * k / (frames - 1) : seconds;
+		const float tn = static_cast<float>(table.t_at_sec(now));
+		af2::ImageRgba8 out(img.width, img.height, af2::Rgba8{ 0, 0, 0, 255 });
+		for (size_t i = 0; i < img.pixels.size(); i++) {
+			const float tv = af2::unpack_arrival_t(packed, i);
+			if (tv == af2::kNever) continue;
+			const float fv = af2::half_to_float(packed.data[i * 4 + 2]);
+			const float cov = af2::front_cover(tn, tv, fv, true, static_cast<float>(edge_blur));
+			const auto& p = img.pixels[i];
+			float r = p.r / 255.0f, g = p.g / 255.0f, b = p.b / 255.0f, a = 1.0f;
+			if (mode == "color") {
+				r = 1.0f;
+				g = 0.6f;
+				b = 0.1f;
+			} else if (gradient) {
+				const float u = af2::gradient_u(mapping, static_cast<float>(now), af2::sec_lookup(sec, tv), std::min(tn, t_vis_max), tv, t_min,
+												static_cast<float>(duration));
+				const size_t j = static_cast<size_t>(std::lround(u * 255.0f)) * 4;
+				r = lut[j];
+				g = lut[j + 1];
+				b = lut[j + 2];
+				a = lut[j + 3];
+			}
+			const float o = a * (p.a / 255.0f) * cov;
+			auto c8 = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+			out.pixels[i] = af2::Rgba8{ c8(r * o), c8(g * o), c8(b * o), 255 };
+		}
+		char name[64];
+		std::snprintf(name, sizeof(name), "_f%d.png", k);
+		if (!save_png((std::string(argv[3]) + name).c_str(), out)) return 1;
+	}
+	std::printf("%dx%d 塗り=%s 持続時間 %.2f 秒 Tの最小 %.1f 最大 %.1f\n", img.width, img.height, mode.c_str(), duration, t_min, t_vis_max);
+	return 0;
+}
+
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
@@ -438,7 +515,8 @@ void usage() {
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
-				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n");
+				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
+				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n");
 }
 
 } // namespace
@@ -461,6 +539,7 @@ int main(int argc, char** argv) {
 	else if (cmd == "arrival-map") rc = cmd_arrival_map(argc, argv);
 	else if (cmd == "gen-strokes") rc = cmd_gen_strokes(argc, argv);
 	else if (cmd == "arrival-bridge") rc = cmd_arrival_bridge(argc, argv);
+	else if (cmd == "fill-seq") rc = cmd_fill_seq(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }
