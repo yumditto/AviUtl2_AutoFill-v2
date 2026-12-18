@@ -1,0 +1,22 @@
+// T の入力を作る（docs/01_構成案.md 3.1）：アルファから F、始点の位置合わせ
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "core/fmm.h"
+#include "core/image.h"
+
+namespace af2 {
+
+// F = S ×（A +（1 − A）×（1 − 境界の強さ））。S1では S = 1
+// alpha：0〜1、border_strength：0〜1
+void speed_from_alpha(const ImageF& alpha, double border_strength, ImageF& speed);
+
+// 始点の下が透明（A < 0.5）なら、いちばん近い A ≧ 0.5 のピクセルの中心へ動かす。
+// A ≧ 0.5 が無ければ A > 0 の所へ。どこにも無ければ動かさない。動かしたら true
+bool snap_to_opaque(const ImageF& alpha, double& x, double& y);
+
+// 見えている所（A > 0）で届いた T の最大（進行度モードの100%）。届いた所が無ければ0
+float visible_t_max(const ImageF& alpha, const ImageF& t);
+
+} // namespace af2

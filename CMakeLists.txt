@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.0.1" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.1.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -22,8 +22,12 @@ endif()
 #----------------------------------------------------------------------
 # core：OSに依存しない部分
 add_library(af2core STATIC
+	src/core/arrival.cpp
+	src/core/fmm.cpp
+	src/core/half.cpp
 	src/core/hash.cpp
 	src/core/margin.cpp
+	src/core/speed_table.cpp
 )
 target_include_directories(af2core PUBLIC src)
 
@@ -44,6 +48,17 @@ if(AF2_BUILD_TESTS)
 	add_test(NAME cli_circle COMMAND af2cli gen-circle ${CMAKE_BINARY_DIR}/test_circle.png 64)
 	add_test(NAME cli_pad COMMAND af2cli pad ${CMAKE_BINARY_DIR}/test_circle.png ${CMAKE_BINARY_DIR}/test_circle_pad.png 8)
 	set_tests_properties(cli_pad PROPERTIES DEPENDS cli_circle)
+	# S1：T と各秒の絵（円・四角・迷路）。PNGは test.yml で成果物にする
+	add_test(NAME cli_circle400 COMMAND af2cli gen-circle ${CMAKE_BINARY_DIR}/s1_circle.png 400)
+	add_test(NAME cli_square COMMAND af2cli gen-square ${CMAKE_BINARY_DIR}/s1_square.png 400)
+	add_test(NAME cli_maze COMMAND af2cli gen-maze ${CMAKE_BINARY_DIR}/s1_maze.png 12 12 7)
+	add_test(NAME arrival_circle COMMAND af2cli arrival ${CMAKE_BINARY_DIR}/s1_circle.png ${CMAKE_BINARY_DIR}/s1_circle 0 0 4 100 100 30 2)
+	add_test(NAME arrival_square COMMAND af2cli arrival ${CMAKE_BINARY_DIR}/s1_square.png ${CMAKE_BINARY_DIR}/s1_square -150 -150 4 100 150 30 3)
+	add_test(NAME arrival_maze COMMAND af2cli arrival ${CMAKE_BINARY_DIR}/s1_maze.png ${CMAKE_BINARY_DIR}/s1_maze -150 -150 2 100 400 30 5)
+	add_test(NAME arrival_maze_border50 COMMAND af2cli arrival ${CMAKE_BINARY_DIR}/s1_maze.png ${CMAKE_BINARY_DIR}/s1_maze_b50 -150 -150 2 50 400 30 2)
+	set_tests_properties(arrival_circle PROPERTIES DEPENDS cli_circle400)
+	set_tests_properties(arrival_square PROPERTIES DEPENDS cli_square)
+	set_tests_properties(arrival_maze arrival_maze_border50 PROPERTIES DEPENDS cli_maze)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check
@@ -67,6 +82,7 @@ if(AF2_BUILD_PLUGIN)
 	set(AF2_SHADERS
 		pad_ps
 		diag_probe_ps
+		render_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})
@@ -124,6 +140,7 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/anchors.cpp
 		src/plugin/gpu.cpp
 		src/plugin/diag.cpp
+		src/plugin/engine.cpp
 		src/plugin/log.cpp
 		src/plugin/proc_video.cpp
 		${AF2_SHADER_HEADERS}

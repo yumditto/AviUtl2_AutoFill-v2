@@ -1,4 +1,4 @@
-// 描画の流れ（docs/01_構成案.md 2章）。S0は素通し＋余白＋アンカー
+// 描画の流れ（docs/01_構成案.md 2章）。S1：余白 → 塗り（engine.cpp）→ アンカー
 #include "proc_video.h"
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 #include "core/margin.h"
 #include "diag.h"
 #include "effect_data.h"
+#include "engine.h"
 #include "gpu.h"
 #include "items.h"
 #include "log.h"
@@ -51,6 +52,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 			}
 		}
 		if (margin > 0) gpu::pad_object(video, w, h, margin);
+		engine::render(video);
 	}
 
 	anchors::set_point_anchors(video);

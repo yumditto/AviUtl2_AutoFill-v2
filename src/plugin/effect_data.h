@@ -3,9 +3,31 @@
 // GPUの物は描画時に作る。Tのキャッシュは S1 でここに足す
 #pragma once
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <string>
+
+#include "core/half.h"
+#include "core/speed_table.h"
 
 namespace af2 {
+
+// T のキャッシュ（個別オブジェクトでは文字ごとに1つ）
+struct ArrivalCache {
+	uint64_t key = 0;
+	bool valid = false;
+	int width = 0, height = 0;
+	PackedArrival packed;	   // GPU に送る形
+	float visible_t_max = 0;  // 見えている所の T の最大（進行度の100%）
+	uint64_t last_used = 0;
+};
+
+// 速度の積み上げ表のキャッシュ
+struct SpeedCache {
+	std::string key;
+	SpeedTable table;
+	bool from_track = false;  // false なら一定の速度で作った代わりの表
+};
 
 struct EffectData {
 	int64_t effect_id = 0;
@@ -13,6 +35,10 @@ struct EffectData {
 	bool object_logged = false;
 	int last_margin = -1;  // 余白が変わったときだけログに出す（S0の確認用）
 	double last_margin_inputs = -1.0;
+	std::map<int, ArrivalCache> arrival;  // キー：個別オブジェクトの番号
+	SpeedCache speed;
+	uint64_t use_counter = 0;
+	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
 };
 
 } // namespace af2

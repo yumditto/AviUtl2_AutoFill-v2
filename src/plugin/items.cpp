@@ -84,9 +84,6 @@ public:
 	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
 
 	void** finish() {
-#if AF2_DIAG
-		add_hide_test_items();
-#endif
 		// グループを隠すルールは、グループの中の項目それぞれに付け直す。
 		// 実機では、グループを隠すと見出しだけ消え、中の項目は自分のルールも効かずに出たままになった（未確認事項5）。
 		// ボタンは非表示ルールの対象外なので、ボタンだけのグループはグループのルールを残す
@@ -100,9 +97,6 @@ public:
 			for (LPCWSTR m : members.names) rules.push_back({ m, r.condition, r.op, r.value });
 			if (members.names.empty() || members.has_button) rules.push_back(r);
 		}
-#if AF2_DIAG
-		rules.insert(rules.end(), test_rules_.begin(), test_rules_.end());
-#endif
 		// 非表示ルールは最後にまとめて並べる
 		for (auto& r : rules) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
 		list_.push_back(nullptr);
@@ -153,33 +147,6 @@ private:
 		return m;
 	}
 
-#if AF2_DIAG
-	// S0の確認用：非表示ルールの動きを実機で見るための項目（未確認事項5）。この関数は finish の中で
-	// グループのルールを付け直す前に呼ぶが、確認用のグループは付け直しの対象から外すため別名で記録する
-	void add_hide_test_items() {
-		add<FILTER_ITEM_GROUP>(L"確認（S0だけ）", true);
-		add<FILTER_ITEM_CHECK>(L"確認::A", false);
-		add<FILTER_ITEM_CHECK>(L"確認::B", false);
-		add<FILTER_ITEM_TRACK>(L"確認::1 Aで出る", 0.0, 0.0, 100.0, 1.0);
-		add<FILTER_ITEM_TRACK>(L"確認::2 AとBのルール", 0.0, 0.0, 100.0, 1.0);
-		add<FILTER_ITEM_GROUP>(L"確認::3 Aで出るグループ", true);
-		add<FILTER_ITEM_TRACK>(L"確認::4 グループの中", 0.0, 0.0, 100.0, 1.0);
-		add<FILTER_ITEM_TRACK>(L"確認::5 グループの中、Bで出る", 0.0, 0.0, 100.0, 1.0);
-		add<FILTER_ITEM_GROUP>(L"確認::6 Aで出るグループ（終端つき）", true);
-		add<FILTER_ITEM_TRACK>(L"確認::7 終端つきグループの中", 0.0, 0.0, 100.0, 1.0);
-		add<FILTER_ITEM_GROUP>(L"", true);	// グループの終端（SDK：設定名を空にするとグループの終端）
-		add<FILTER_ITEM_TRACK>(L"確認::8 終端の後", 0.0, 0.0, 100.0, 1.0);
-		test_rules_ = {
-			{ L"確認::1 Aで出る", L"確認::A", Op::EQUAL, 0 },
-			{ L"確認::2 AとBのルール", L"確認::A", Op::EQUAL, 0 },
-			{ L"確認::2 AとBのルール", L"確認::B", Op::EQUAL, 0 },
-			{ L"確認::3 Aで出るグループ", L"確認::A", Op::EQUAL, 0 },
-			{ L"確認::5 グループの中、Bで出る", L"確認::B", Op::EQUAL, 0 },
-			{ L"確認::6 Aで出るグループ（終端つき）", L"確認::A", Op::EQUAL, 0 },
-		};
-	}
-	std::vector<Rule> test_rules_;
-#endif
 	std::deque<std::wstring> names_;
 	std::vector<void*> list_;
 	std::vector<Rule> rules_;
