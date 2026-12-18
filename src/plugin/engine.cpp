@@ -184,10 +184,11 @@ void mark_disk(ImageF& img, double cx, double cy, double r) {
 			if (std::hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) img.at(x, y) = 1.0f;
 }
 
-// 別レイヤーの画像を読む（"layer:N"）。値はアルファ、または輝度×アルファ（0〜1）
+// 別レイヤーの画像を読む。値はアルファ、または輝度×アルファ（0〜1）
+// layer は画面に出ているレイヤー番号（1始まり）。"layer:N" の N は0始まりなので1を引く（docs/05 #12）
 bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int layer, int channel, ImageF& value, uint64_t& hash) {
 	wchar_t name[32];
-	std::swprintf(name, 32, L"layer:%d", layer);
+	std::swprintf(name, 32, L"layer:%d", layer - 1);
 	const LPCWSTR kRes = L"resource:af2_layer";
 	int lw = 0, lh = 0;
 	bool ok = v->copy_image_resource(kRes, name) && v->get_image_resource_size(kRes, &lw, &lh) && lw > 0 && lh > 0;
@@ -202,8 +203,9 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int layer, int channel, Ima
 	if (d->last_layer != layer || d->last_layer_state != state) {
 		d->last_layer = layer;
 		d->last_layer_state = state;
-		if (ok) log::info(L"[AutoFill2] レイヤー始点：\"%ls\" を読んだ（%dx%d）", name, lw, lh);
-		else log::warn(L"[AutoFill2] レイヤー始点：\"%ls\" を読めない（そのレイヤーに画像のオブジェクトがない？）", name);
+		if (ok) log::info(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読んだ（%dx%d）。object->layer=%d", layer, name, lw, lh,
+						  v->object->layer);
+		else log::warn(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読めない。object->layer=%d", layer, name, v->object->layer);
 	}
 	if (!ok) return false;
 	value = ImageF(lw, lh);
