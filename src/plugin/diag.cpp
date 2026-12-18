@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/float_pack.h"
+#include "items.h"
 #include "log.h"
 #include "shaders/diag_probe_ps.h"
 
@@ -240,7 +241,11 @@ void run(FILTER_PROC_VIDEO* v) {
 
 void run_once(FILTER_PROC_VIDEO* video) {
 	static std::once_flag once;
-	std::call_once(once, [video] { run(video); });
+	std::call_once(once, [video] {
+		log::info(L"[AutoFill2] 本体のバージョン番号=%lu（InitializePlugin で受け取った値）、設定項目=%d個",
+				  static_cast<unsigned long>(g_host_version), ui::item_count());
+		run(video);
+	});
 }
 
 void log_object_once(FILTER_PROC_VIDEO* video, bool* logged_flag) {

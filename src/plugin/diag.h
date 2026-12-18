@@ -3,6 +3,11 @@
 #pragma once
 #include "sdk.h"
 
+namespace af2 {
+// InitializePlugin で受け取った本体のバージョン番号（main.cpp で定義）
+extern DWORD g_host_version;
+}
+
 namespace af2::diag {
 
 void run_once(FILTER_PROC_VIDEO* video);

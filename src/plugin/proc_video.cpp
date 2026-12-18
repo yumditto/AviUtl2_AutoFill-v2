@@ -39,10 +39,15 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		const int margin = compute_margin(fills, n, ui.edge_blur->value, video->object->is_filter_object());
 		if (auto* data = static_cast<EffectData*>(video->userdata)) {
 			std::lock_guard<std::mutex> lock(data->mutex);
-			if (data->last_margin != margin) {
+			// 余白に効く値（塗り1〜5のぼかし）が変わったときもログに出す
+			double sum = margin;
+			for (int k = 0; k < ui::kMaxFills; k++) sum = sum * 31.0 + ui.fill[k].blur->value;
+			if (data->last_margin != margin || data->last_margin_inputs != sum) {
 				data->last_margin = margin;
-				log::info(L"[AutoFill2] 余白：%dpx（元の大きさ=%dx%d、塗りの数=%d、フィルタオブジェクト=%ls）", margin, w, h, n,
-						  video->object->is_filter_object() ? L"はい" : L"いいえ");
+				data->last_margin_inputs = sum;
+				log::info(L"[AutoFill2] 余白：%dpx（元の大きさ=%dx%d、塗りの数=%d、フィルタオブジェクト=%ls、ぼかし=塗り1 %.1f／2 %.1f／3 %.1f／4 %.1f／5 %.1f）",
+						  margin, w, h, n, video->object->is_filter_object() ? L"はい" : L"いいえ", ui.fill[0].blur->value,
+						  ui.fill[1].blur->value, ui.fill[2].blur->value, ui.fill[3].blur->value, ui.fill[4].blur->value);
 			}
 		}
 		if (margin > 0) gpu::pad_object(video, w, h, margin);

@@ -11,7 +11,8 @@ namespace af2::anchors {
 namespace {
 
 // 中間点があるとき、ドラッグで書き換える値の番号を決める（未確認事項4）
-// 選択中の区間番号を使い、トラックの値の数を超えないようにする
+// 実機1回目：TRACK_INFO::param_num は中間点があっても0で、番号0では前の区間が動いた。
+// そこで選択中の区間番号をそのまま使う（区間の数を超えないようにする）。合っているかは実機で確認中
 int value_index_for_drag(ANCHOR_SECTION* anchor, LPCWSTR item_name) {
 	int section = -1;
 	TRACK_INFO info{};
@@ -22,12 +23,11 @@ int value_index_for_drag(ANCHOR_SECTION* anchor, LPCWSTR item_name) {
 			has_info = anchor->edit->get_effect_track_info(anchor->effect, item_name, &info, sizeof(info));
 		}
 	}
-	int index = 0;
-	if (has_info && info.param_num > 1 && section >= 0) index = std::min(section, info.param_num - 1);
-
 	int section_num = -1;
 	if (anchor->edit && anchor->edit->get_object_section_num && anchor->object)
 		section_num = anchor->edit->get_object_section_num(anchor->object);
+	int index = 0;
+	if (section > 0 && section_num > 0) index = std::min(section, section_num - 1);
 
 	// 同じ状態が続く間はログを繰り返さない
 	static int last_section = -2, last_num = -2, last_index = -2, last_section_num = -2;

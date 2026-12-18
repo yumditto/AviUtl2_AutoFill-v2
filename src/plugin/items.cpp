@@ -52,8 +52,6 @@ constexpr double kPosRange = 10000.0;
 constexpr double kAngleRange = 36000.0;
 constexpr double kSeedMax = 99999.0;
 
-// 非表示ルールで隠すグループは、開いた状態（default_visible=true）にする。
-// 実機では、閉じたグループを隠すと中の項目が出たままになった（未確認事項5）
 // 項目を作って並べる。名前の文字列と項目は最後まで解放しない（プラグインの寿命と同じ）
 class Builder {
 public:
@@ -86,8 +84,27 @@ public:
 	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
 
 	void** finish() {
+#if AF2_DIAG
+		add_hide_test_items();
+#endif
+		// グループを隠すルールは、グループの中の項目それぞれに付け直す。
+		// 実機では、グループを隠すと見出しだけ消え、中の項目は自分のルールも効かずに出たままになった（未確認事項5）。
+		// ボタンは非表示ルールの対象外なので、ボタンだけのグループはグループのルールを残す
+		std::vector<Rule> rules;
+		for (auto& r : rules_) {
+			auto members = group_members(r.target);
+			if (!members.found) {
+				rules.push_back(r);
+				continue;
+			}
+			for (LPCWSTR m : members.names) rules.push_back({ m, r.condition, r.op, r.value });
+			if (members.names.empty() || members.has_button) rules.push_back(r);
+		}
+#if AF2_DIAG
+		rules.insert(rules.end(), test_rules_.begin(), test_rules_.end());
+#endif
 		// 非表示ルールは最後にまとめて並べる
-		for (auto& r : rules_) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
+		for (auto& r : rules) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
 		list_.push_back(nullptr);
 		return list_.data();
 	}
@@ -101,6 +118,68 @@ private:
 		Op op;
 		int value;
 	};
+	struct Head {
+		LPCWSTR type;
+		LPCWSTR name;
+	};
+	struct Members {
+		bool found = false;
+		bool has_button = false;
+		std::vector<LPCWSTR> names;	 // 値を持つ項目と区切り
+	};
+
+	// グループの中（次のグループまで）の項目の名前
+	Members group_members(LPCWSTR group) const {
+		Members m;
+		const std::wstring target = group;
+		bool inside = false;
+		for (void* p : list_) {
+			const auto* h = static_cast<const Head*>(p);
+			const std::wstring type = h->type;
+			if (type == L"group") {
+				if (inside) break;
+				inside = (h->name && target == h->name);
+				m.found = m.found || inside;
+				continue;
+			}
+			if (!inside) continue;
+			if (type == L"button") {
+				m.has_button = true;
+				continue;
+			}
+			if (type == L"hiderule" || !h->name) continue;
+			m.names.push_back(h->name);
+		}
+		return m;
+	}
+
+#if AF2_DIAG
+	// S0の確認用：非表示ルールの動きを実機で見るための項目（未確認事項5）。この関数は finish の中で
+	// グループのルールを付け直す前に呼ぶが、確認用のグループは付け直しの対象から外すため別名で記録する
+	void add_hide_test_items() {
+		add<FILTER_ITEM_GROUP>(L"確認（S0だけ）", true);
+		add<FILTER_ITEM_CHECK>(L"確認::A", false);
+		add<FILTER_ITEM_CHECK>(L"確認::B", false);
+		add<FILTER_ITEM_TRACK>(L"確認::1 Aで出る", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_TRACK>(L"確認::2 AとBのルール", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"確認::3 Aで出るグループ", true);
+		add<FILTER_ITEM_TRACK>(L"確認::4 グループの中", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_TRACK>(L"確認::5 グループの中、Bで出る", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"確認::6 Aで出るグループ（終端つき）", true);
+		add<FILTER_ITEM_TRACK>(L"確認::7 終端つきグループの中", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"", true);	// グループの終端（SDK：設定名を空にするとグループの終端）
+		add<FILTER_ITEM_TRACK>(L"確認::8 終端の後", 0.0, 0.0, 100.0, 1.0);
+		test_rules_ = {
+			{ L"確認::1 Aで出る", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::2 AとBのルール", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::2 AとBのルール", L"確認::B", Op::EQUAL, 0 },
+			{ L"確認::3 Aで出るグループ", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::5 グループの中、Bで出る", L"確認::B", Op::EQUAL, 0 },
+			{ L"確認::6 Aで出るグループ（終端つき）", L"確認::A", Op::EQUAL, 0 },
+		};
+	}
+	std::vector<Rule> test_rules_;
+#endif
 	std::deque<std::wstring> names_;
 	std::vector<void*> list_;
 	std::vector<Rule> rules_;
@@ -143,7 +222,7 @@ State* build() {
 	// 点2〜5
 	b.add<FILTER_ITEM_GROUP>(L"点2〜5", true);
 	b.hide(L"点2〜5", L"始点", Op::NOT_EQUAL, kSourcePoints);
-	b.hide(L"点2〜5", L"点の数", Op::EQUAL, 1);	 // 同じ項目に2つ目のルール（未確認事項5）
+	// 点の数による非表示は、中の項目それぞれに付ける（下のループ）
 	const double default_xy[kMaxPoints][2] = { { 0, 0 }, { -100, 0 }, { 100, 0 }, { 0, -100 }, { 0, 100 } };
 	for (int k = 2; k <= kMaxPoints; k++) {
 		auto& p = it.point[k - 1];
@@ -195,7 +274,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// 形に沿う流れ
-	b.add<FILTER_ITEM_GROUP>(L"流れ::形に沿う流れ", true);
+	b.add<FILTER_ITEM_GROUP>(L"流れ::形に沿う流れ", false);
 	b.hide(L"流れ::形に沿う流れ", L"形に沿う流れ", Op::EQUAL, 0);
 	it.flow_outline = b.add<FILTER_ITEM_SELECT>(L"流れ::輪郭", kOutlineAlpha, g_outline_list);
 	it.flow_threshold = b.track(L"流れ::しきい値", 50.0, 0.0, 100.0, 0.1);
@@ -209,7 +288,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// 乱流ノイズ
-	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", true);
+	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", false);
 	b.hide(L"乱流::乱流ノイズ", L"乱流ノイズ", Op::EQUAL, 0);
 	it.turb_complexity = b.track(L"乱流::複雑さ", 3.0, 1.0, 10.0, 1.0);
 	it.turb_evolution = b.track(L"乱流::変化", 0.0, -kAngleRange, kAngleRange, 0.1);
@@ -244,7 +323,7 @@ State* build() {
 		std::wstring g = L"塗り" + std::to_wstring(k);
 		auto n = [&](const wchar_t* s) { return b.name(g + L"::" + s); };
 		LPCWSTR group = b.name(g);
-		b.add<FILTER_ITEM_GROUP>(group, k >= 2);
+		b.add<FILTER_ITEM_GROUP>(group, false);
 		if (k >= 2) b.hide(group, L"塗りの数", Op::LESS, k);
 
 		LPCWSTR mode = n(L"塗り方");

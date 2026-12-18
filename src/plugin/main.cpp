@@ -5,10 +5,15 @@
 #include "sdk.h"
 
 #include "af2_version.h"
+#include "diag.h"
 #include "effect_data.h"
 #include "items.h"
 #include "log.h"
 #include "proc_video.h"
+
+namespace af2 {
+DWORD g_host_version = 0;
+}
 
 namespace {
 
@@ -39,7 +44,9 @@ FILTER_PLUGIN_TABLE g_table = {
 EXTERN_C __declspec(dllexport) void InitializeLogger(LOG_HANDLE* logger) { af2::log::set_handle(logger); }
 
 EXTERN_C __declspec(dllexport) bool InitializePlugin(DWORD version) {
-	// RequiredVersion の番号の形式は未確認（docs/05 #8）なので、ここで本体の番号をログに出すだけにする
+	// RequiredVersion の番号の形式は未確認（docs/05 #8）なので、本体の番号を覚えてログに出すだけにする。
+	// 実機では、ここで出したログはログ画面に出なかった。最初の描画のときにもう一度出す（diag.cpp）
+	af2::g_host_version = version;
 	af2::log::info(L"[AutoFill2] 読み込み：本体のバージョン番号=%lu、設定項目=%d個", static_cast<unsigned long>(version),
 				   af2::ui::item_count());
 	return true;

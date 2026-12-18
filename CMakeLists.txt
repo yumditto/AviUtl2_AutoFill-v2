@@ -53,6 +53,7 @@ if(AF2_BUILD_TESTS)
 		src/plugin/log.cpp
 	)
 	target_include_directories(af2_items_check PRIVATE src src/plugin)
+	target_compile_definitions(af2_items_check PRIVATE AF2_DIAG=1)
 	target_include_directories(af2_items_check SYSTEM PRIVATE third_party/aviutl2_sdk)
 	if(NOT WIN32)
 		target_include_directories(af2_items_check SYSTEM BEFORE PRIVATE tests/shim)

@@ -66,7 +66,7 @@ int main() {
 	std::set<std::wstring> scope_names;	 // 今のグループ・区切りの中の表示名
 	std::wstring scope = L"(先頭)";
 	int value_items = 0;
-	std::map<std::wstring, bool> group_open;  // グループ名 → 初期で開いているか
+	std::set<std::wstring> group_names;
 
 	auto add_name = [&](const std::wstring& name, const std::wstring& type) {
 		if (named.count(name)) fail("設定名の重複: " + utf8(name));
@@ -87,9 +87,14 @@ int main() {
 			continue;
 		}
 		std::wstring name = h->name ? h->name : L"";
+		if (type == L"group" && name.empty()) {	 // グループの終端
+			scope = L"(終端の後)";
+			scope_names.clear();
+			continue;
+		}
 		if (type == L"group" || type == L"separator") {
 			add_name(name, type);
-			if (type == L"group") group_open[name] = static_cast<const FILTER_ITEM_GROUP*>(list[i])->default_visible;
+			if (type == L"group") group_names.insert(name);
 			scope = name;
 			scope_names.clear();
 			continue;
@@ -112,8 +117,9 @@ int main() {
 		std::wstring target = r->name;
 		std::wstring cond = r->condition_name ? r->condition_name : L"";
 		if (!named.count(target)) fail("非表示ルールの対象がない: " + utf8(target));
-		// 閉じたグループを隠すと中の項目が出たままになる（実機、未確認事項5）
-		if (group_open.count(target) && !group_open[target]) fail("隠すグループは開いた状態にする: " + utf8(target));
+		// グループを隠すと中の項目が出たままになる（実機、未確認事項5）。ボタンだけのグループと確認用だけ許す
+		if (group_names.count(target) && target != L"ブリッジ線" && target.rfind(L"確認::", 0) != 0)
+			fail("グループを隠すルールは中の項目に付け直す: " + utf8(target));
 		if (!conditions_ok.count(cond)) fail("非表示ルールの条件がチェックか選択でない: " + utf8(target) + " ← " + utf8(cond));
 	}
 
