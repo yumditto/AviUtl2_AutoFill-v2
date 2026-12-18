@@ -8,6 +8,9 @@
 //   af2cli arrival <in.png> <out_prefix> [x y radius border speed fps seconds aa]
 //         T を計算して、<prefix>_T.png（到達時間の色の帯）と <prefix>_s<秒>.png（各秒の絵）を書き出す
 //         x・y は画像の中心を0とする座標（AviUtl2の始点の位置と同じ）
+//   af2cli arrival-points <in.png> <out_prefix> "x,y,半径,遅延;…" [border speed fps seconds]   点を複数
+//   af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]
+//         ノイズ始点。<prefix>_seeds.png に始点の強さ（赤）も出す
 //
 // 段階が進むごとに、T・速度マップ・ブリッジ・塗りの連番などのコマンドを足す
 #include <algorithm>
@@ -24,6 +27,7 @@
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
+#include "core/seeds.h"
 #include "core/speed_table.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -166,44 +170,29 @@ af2::Rgba8 band_color(float t, float t_max) {
 	return af2::Rgba8{ static_cast<uint8_t>(r * 255 * shade), static_cast<uint8_t>(g * 255 * shade), static_cast<uint8_t>(b * 255 * shade), 255 };
 }
 
-int cmd_arrival(int argc, char** argv) {
-	if (argc < 4) return 2;
-	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
-	const double px = arg(4, 0.0), py = arg(5, 0.0), radius = arg(6, 4.0), border = arg(7, 100.0) / 100.0;
-	const double speed = arg(8, 500.0), fps = arg(9, 30.0);
-	const int seconds = static_cast<int>(arg(10, 3.0));
-	const bool aa = arg(11, 1.0) != 0.0;
-	af2::ImageRgba8 img;
-	if (!load_png(argv[2], img)) return 1;
-	const std::string prefix = argv[3];
-
-	af2::ImageF alpha(img.width, img.height), f, t;
-	for (size_t i = 0; i < img.pixels.size(); i++) alpha.pixels[i] = img.pixels[i].a / 255.0f;
-	af2::speed_from_alpha(alpha, border, f);
-	af2::Source s{ px + img.width * 0.5, py + img.height * 0.5, radius, 0.0 };
-	const bool moved = af2::snap_to_opaque(alpha, s.x, s.y);
-	const auto t0 = std::chrono::steady_clock::now();
-	auto st = af2::fast_marching(f, { s }, t);
-	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-	const float vis_max = af2::visible_t_max(alpha, t);
-	std::printf("%dx%d 始点(%.1f,%.1f)%s 届いた %d px、Tの最大 %.1f、見えている所の最大 %.1f、%.1f ms\n", img.width, img.height,
-				s.x, s.y, moved ? "（透明なので動かした）" : "", st.known, st.t_max, vis_max, ms);
-
+// T と F から、<prefix>_T.png（色の帯）、<prefix>_seeds.png（始点の強さ）、<prefix>_s<秒>.png を書き出す
+bool write_outputs(const af2::ImageRgba8& img, const af2::ImageF& alpha, const af2::ImageF& t, const af2::ImageF& f,
+				   const af2::ImageF* strength, const std::string& prefix, const af2::SpeedTable& table, int seconds, bool aa) {
 	// GPUと同じ詰め方を通してから使う（詰め方の誤差も絵に出す）
 	af2::PackedArrival packed;
-	af2::pack_arrival(t, f, packed);
+	af2::pack_arrival(t, f, packed, strength);
+	const float vis_max = af2::visible_t_max(alpha, t);
 
 	af2::ImageRgba8 bands(img.width, img.height);
+	af2::ImageRgba8 seeds(img.width, img.height);
 	for (size_t i = 0; i < img.pixels.size(); i++) {
 		const float tv = af2::unpack_arrival_t(packed, i);
 		if (alpha.pixels[i] <= 0.0f) bands.pixels[i] = af2::Rgba8{ 0, 0, 0, 255 };
 		else if (tv == af2::kNever) bands.pixels[i] = af2::Rgba8{ 128, 128, 128, 255 };
 		else bands.pixels[i] = band_color(tv, vis_max);
+		const float sv = af2::half_to_float(packed.data[i * 4 + 3]) - 1.0f;
+		const auto g = static_cast<uint8_t>(img.pixels[i].a * 0.35);
+		seeds.pixels[i] = af2::Rgba8{ static_cast<uint8_t>(g + (255 - g) * sv), static_cast<uint8_t>(g * (1 - sv)),
+									  static_cast<uint8_t>(g * (1 - sv)), 255 };
 	}
-	if (!save_png((prefix + "_T.png").c_str(), bands)) return 1;
+	if (!save_png((prefix + "_T.png").c_str(), bands)) return false;
+	if (strength && !save_png((prefix + "_seeds.png").c_str(), seeds)) return false;
 
-	af2::SpeedTable table;
-	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
 	for (int sec = 0; sec <= seconds; sec++) {
 		const double tn = table.t_at_sec(sec);
 		af2::ImageRgba8 out(img.width, img.height, af2::Rgba8{ 0, 0, 0, 255 });
@@ -213,15 +202,100 @@ int cmd_arrival(int argc, char** argv) {
 			const float fv = af2::half_to_float(packed.data[i * 4 + 2]);
 			const double cov = aa ? std::clamp((tn - tv) * fv + 0.5, 0.0, 1.0) : (tv <= tn ? 1.0 : 0.0);
 			const auto& p = img.pixels[i];
-			const double a = p.a / 255.0 * cov;  // 黒の上に重ねる
+			const double a = p.a / 255.0 * cov;	 // 黒の上に重ねる
 			out.pixels[i] = af2::Rgba8{ static_cast<uint8_t>(std::lround(p.r * a)), static_cast<uint8_t>(std::lround(p.g * a)),
 										static_cast<uint8_t>(std::lround(p.b * a)), 255 };
 		}
 		char name[64];
 		std::snprintf(name, sizeof(name), "_s%d.png", sec);
-		if (!save_png((prefix + name).c_str(), out)) return 1;
+		if (!save_png((prefix + name).c_str(), out)) return false;
 	}
-	return 0;
+	return true;
+}
+
+af2::ImageF alpha_of(const af2::ImageRgba8& img) {
+	af2::ImageF alpha(img.width, img.height);
+	for (size_t i = 0; i < img.pixels.size(); i++) alpha.pixels[i] = img.pixels[i].a / 255.0f;
+	return alpha;
+}
+
+int cmd_arrival(int argc, char** argv) {
+	if (argc < 4) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const double px = arg(4, 0.0), py = arg(5, 0.0), radius = arg(6, 4.0), border = arg(7, 100.0) / 100.0;
+	const double speed = arg(8, 500.0), fps = arg(9, 30.0);
+	const int seconds = static_cast<int>(arg(10, 3.0));
+	const bool aa = arg(11, 1.0) != 0.0;
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+
+	af2::ImageF alpha = alpha_of(img), f, t;
+	af2::speed_from_alpha(alpha, border, f);
+	af2::Source s{ px + img.width * 0.5, py + img.height * 0.5, radius, 0.0 };
+	const bool moved = af2::snap_to_opaque(alpha, s.x, s.y);
+	const auto t0 = std::chrono::steady_clock::now();
+	auto st = af2::fast_marching(f, { s }, t);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	std::printf("%dx%d 始点(%.1f,%.1f)%s 届いた %d px、Tの最大 %.1f、%.1f ms\n", img.width, img.height, s.x, s.y,
+				moved ? "（透明なので動かした）" : "", st.known, st.t_max, ms);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	return write_outputs(img, alpha, t, f, nullptr, argv[3], table, seconds, aa) ? 0 : 1;
+}
+
+// 点を複数：points は "x,y,半径,遅延;x,y,半径,遅延;…"
+int cmd_arrival_points(int argc, char** argv) {
+	if (argc < 5) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const double border = arg(5, 100.0) / 100.0, speed = arg(6, 500.0), fps = arg(7, 30.0);
+	const int seconds = static_cast<int>(arg(8, 3.0));
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::ImageF alpha = alpha_of(img), f, t;
+	af2::speed_from_alpha(alpha, border, f);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	std::vector<af2::Source> sources;
+	std::string spec = argv[4];
+	size_t pos = 0;
+	while (pos < spec.size()) {
+		size_t end = spec.find(';', pos);
+		if (end == std::string::npos) end = spec.size();
+		double x = 0, y = 0, r = 4, delay = 0;
+		std::sscanf(spec.substr(pos, end - pos).c_str(), "%lf,%lf,%lf,%lf", &x, &y, &r, &delay);
+		af2::Source s{ x + img.width * 0.5, y + img.height * 0.5, r, table.t_at_sec(delay) };
+		af2::snap_to_opaque(alpha, s.x, s.y);
+		sources.push_back(s);
+		pos = end + 1;
+	}
+	auto st = af2::fast_marching(f, sources, t);
+	std::printf("%dx%d 点%d個 届いた %d px、Tの最大 %.1f\n", img.width, img.height, static_cast<int>(sources.size()), st.known, st.t_max);
+	return write_outputs(img, alpha, t, f, nullptr, argv[3], table, seconds, true) ? 0 : 1;
+}
+
+// ノイズ始点：duration complexity scale contrast seed evolution border speed fps seconds
+int cmd_arrival_noise(int argc, char** argv) {
+	if (argc < 4) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	af2::NoiseSeedParams np;
+	np.duration = arg(4, 2.0);
+	np.complexity = static_cast<int>(arg(5, 4.0));
+	np.scale = arg(6, 200.0);
+	np.contrast = arg(7, 100.0);
+	np.seed = static_cast<uint32_t>(arg(8, 0.0));
+	np.evolution = arg(9, 0.0);
+	const double border = arg(10, 100.0) / 100.0, speed = arg(11, 200.0), fps = arg(12, 30.0);
+	const int seconds = static_cast<int>(arg(13, 3.0));
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::ImageF alpha = alpha_of(img), f, t, init, strength;
+	af2::speed_from_alpha(alpha, border, f);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	af2::noise_seeds(img.width, img.height, np, [&](double sec) { return table.t_at_sec(sec); }, init, strength);
+	auto st = af2::fast_marching(f, {}, t, &init);
+	std::printf("%dx%d ノイズ始点 届いた %d px、Tの最大 %.1f\n", img.width, img.height, st.known, st.t_max);
+	return write_outputs(img, alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
 }
 
 void usage() {
@@ -232,7 +306,9 @@ void usage() {
 				 "  af2cli pad <in.png> <out.png> <margin>\n"
 				 "  af2cli gen-square <out.png> <size>\n"
 				 "  af2cli gen-maze <out.png> <cells> <cell_px> <seed>\n"
-				 "  af2cli arrival <in.png> <out_prefix> [x y radius border speed fps seconds aa]\n");
+				 "  af2cli arrival <in.png> <out_prefix> [x y radius border speed fps seconds aa]\n"
+				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
+				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n");
 }
 
 } // namespace
@@ -250,6 +326,8 @@ int main(int argc, char** argv) {
 	else if (cmd == "gen-square") rc = cmd_gen_square(argc, argv);
 	else if (cmd == "gen-maze") rc = cmd_gen_maze(argc, argv);
 	else if (cmd == "arrival") rc = cmd_arrival(argc, argv);
+	else if (cmd == "arrival-points") rc = cmd_arrival_points(argc, argv);
+	else if (cmd == "arrival-noise") rc = cmd_arrival_noise(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }

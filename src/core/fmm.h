@@ -24,7 +24,8 @@ struct FmmStats {
 };
 
 // speed：各ピクセルの F（0以上。0なら届かない）
+// initial：ピクセルごとの始まる t（ノイズ・レイヤーの始点。始点でない所は kNever）。空なら使わない
 // out：T（届かない所は kNever）
-FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out);
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr);
 
 } // namespace af2

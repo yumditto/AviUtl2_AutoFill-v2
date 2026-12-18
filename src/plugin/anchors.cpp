@@ -1,6 +1,7 @@
 #include "anchors.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 
 #include "items.h"
@@ -49,25 +50,55 @@ int value_index_for_drag(ANCHOR_SECTION* anchor, LPCWSTR item_name) {
 	return index;
 }
 
+constexpr int kNoiseAnchor = 10;  // ノイズ始点の位置のアンカー番号
+
 void on_drag_point(ANCHOR_SECTION* anchor) {
 	const auto& ui = ui::items();
-	int k = anchor->index;
-	if (k < 0 || k >= ui::kMaxPoints) return;
-	const auto& p = ui.point[k];
-	int index = value_index_for_drag(anchor, p.x->name);
-	anchor->set_filter_item_track_value(p.x, index, anchor->x);
-	anchor->set_filter_item_track_value(p.y, index, anchor->y);
+	const int k = anchor->index;
+	FILTER_ITEM_TRACK* tx = nullptr;
+	FILTER_ITEM_TRACK* ty = nullptr;
+	if (k >= 0 && k < ui::kMaxPoints) {
+		tx = ui.point[k].x;
+		ty = ui.point[k].y;
+	} else if (k == kNoiseAnchor) {
+		tx = ui.noise_x;
+		ty = ui.noise_y;
+	}
+	if (!tx || !ty) return;
+	const int index = value_index_for_drag(anchor, tx->name);
+	anchor->set_filter_item_track_value(tx, index, anchor->x);
+	anchor->set_filter_item_track_value(ty, index, anchor->y);
+}
+
+// 半径の円（32角形）
+void draw_circle(ANCHOR_HANDLE* a, float cx, float cy, float r) {
+	if (!a->set_anchor_line || !(r > 0.5f)) return;
+	constexpr int kSegments = 32;
+	constexpr float kTau = 6.28318530718f;
+	for (int i = 0; i < kSegments; i++) {
+		const float a0 = kTau * i / kSegments, a1 = kTau * (i + 1) / kSegments;
+		a->set_anchor_line(cx + r * std::cos(a0), cy + r * std::sin(a0), 0.0f, cx + r * std::cos(a1), cy + r * std::sin(a1), 0.0f, 0);
+	}
 }
 
 } // namespace
 
 void set_point_anchors(FILTER_PROC_VIDEO* video) {
-	if (!video->anchor) return;
+	auto* a = video->anchor;
+	if (!a || !a->set_anchor_move_point) return;
 	const auto& ui = ui::items();
-	if (ui.source->value != ui::kSourcePoints) return;
-	const auto& p = ui.point[0];
-	video->anchor->set_anchor_move_point(0, static_cast<float>(p.x->value), static_cast<float>(p.y->value), 0.0f, 0,
-										 &on_drag_point);
+	if (ui.source->value == ui::kSourcePoints) {
+		const int n = std::clamp(ui.point_count->value, 1, ui::kMaxPoints);
+		for (int k = 0; k < n; k++) {
+			const auto& p = ui.point[k];
+			const float x = static_cast<float>(p.x->value), y = static_cast<float>(p.y->value);
+			a->set_anchor_move_point(k, x, y, 0.0f, 0, &on_drag_point);
+			draw_circle(a, x, y, static_cast<float>(p.radius->value));
+		}
+	} else if (ui.source->value == ui::kSourceNoise) {
+		a->set_anchor_move_point(kNoiseAnchor, static_cast<float>(ui.noise_x->value), static_cast<float>(ui.noise_y->value), 0.0f, 0,
+								 &on_drag_point);
+	}
 }
 
 } // namespace af2::anchors

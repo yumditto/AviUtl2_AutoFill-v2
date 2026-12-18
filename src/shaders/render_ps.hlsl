@@ -1,5 +1,5 @@
 // 塗りの描画（S1：塗り1を元画像で塗る、到達時間の確認表示）
-// t0 = 元画像（乗算済み）、t1 = T と F（R = hi、G = lo × 2048、B = F。src/core/half.h）
+// t0 = 元画像（乗算済み）、t1 = T と F（R = hi、G = lo × 2048、B = F、A = 1 + 始点の強さ。src/core/half.h）
 Texture2D<float4> src : register(t0);
 Texture2D<float4> arrival : register(t1);
 
@@ -7,7 +7,7 @@ cbuffer Params : register(b0) {
 	float t_now;	  // 今の t
 	float t_scale;	  // T = (hi + lo/2048) × t_scale
 	float t_vis_max;  // 見えている所の T の最大（色の帯に使う）
-	int view;		  // 0 = 結果、1 = 到達時間
+	int view;		  // 0 = 結果、1 = 到達時間、2 = 始点
 	int antialias;	  // 1 = 先端をなめらかにする
 	int3 unused;
 };
@@ -33,6 +33,14 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		float3 col = never ? float3(0.5, 0.5, 0.5) : band_color(T / max(t_vis_max, 1e-6));
 		if (!never && abs(t_now - T) * F < 1.0) col = float3(1, 1, 1);  // 今の先端
 		return float4(col * c.a, c.a);
+	}
+
+	if (view == 2) {
+		// 始点：元画像を暗い灰色にして、始点を赤で重ねる
+		if (c.a <= 0.0) return float4(0, 0, 0, 0);
+		float s = saturate(a.a - 1.0);
+		float g = dot(c.rgb / c.a, float3(0.299, 0.587, 0.114)) * 0.35;
+		return float4(lerp(float3(g, g, g), float3(1, 0, 0), s) * c.a, c.a);
 	}
 
 	if (never) return float4(0, 0, 0, 0);

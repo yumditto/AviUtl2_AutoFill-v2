@@ -4,7 +4,7 @@
 
 namespace af2::anchors {
 
-// 始点の点を置く。S0は点1だけ
+// 始点のアンカーを置く：点1〜5（半径の円つき）、またはノイズ始点の位置
 void set_point_anchors(FILTER_PROC_VIDEO* video);
 
 } // namespace af2::anchors

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "core/half.h"
 #include "core/hash.h"
 #include "core/image.h"
+#include "core/seeds.h"
 #include "core/speed_table.h"
 #include "effect_data.h"
 #include "items.h"
@@ -31,11 +33,20 @@ constexpr LPCWSTR kSpeedItem = L"速度";	// 速度の設定名（エイリア�
 constexpr size_t kMaxCachePerEffect = 256;	// 個別オブジェクトの文字数の上限の目安。超えたら古い物から捨てる
 
 // フィルタ処理中に値が書き換わらないよう、最初に写しておく
+struct PointSetting {
+	double x = 0.0, y = 0.0, radius = 0.0, delay = 0.0;
+};
+
 struct Settings {
 	int drive = ui::kDriveSpeed;
 	double speed = 0.0;
 	double progress = 0.0;
-	double x = 0.0, y = 0.0, radius = 0.0, delay = 0.0;
+	int source = ui::kSourcePoints;
+	int point_count = 1;
+	PointSetting points[ui::kMaxPoints];
+	NoiseSeedParams noise;
+	int layer = 0;	// 0 = なし
+	int layer_channel = ui::kChannelAlpha;
 	double border = 1.0;  // 0〜1
 	double exposure = 1.0;
 	int view = ui::kViewResult;
@@ -48,10 +59,22 @@ Settings read_settings() {
 	s.drive = ui.drive->value;
 	s.speed = ui.speed->value;
 	s.progress = ui.progress->value;
-	s.x = ui.point[0].x->value;
-	s.y = ui.point[0].y->value;
-	s.radius = ui.point[0].radius->value;
-	s.delay = ui.point[0].delay->value;
+	s.source = ui.source->value;
+	s.point_count = std::clamp(ui.point_count->value, 1, ui::kMaxPoints);
+	for (int k = 0; k < ui::kMaxPoints; k++) {
+		const auto& p = ui.point[k];
+		s.points[k] = PointSetting{ p.x->value, p.y->value, std::max(p.radius->value, 0.0), std::max(p.delay->value, 0.0) };
+	}
+	s.noise.duration = std::max(ui.noise_duration->value, 0.0);
+	s.noise.complexity = static_cast<int>(std::lround(ui.noise_complexity->value));
+	s.noise.evolution = ui.noise_evolution->value;
+	s.noise.scale = ui.noise_scale->value;
+	s.noise.offset_x = ui.noise_x->value;
+	s.noise.offset_y = ui.noise_y->value;
+	s.noise.contrast = ui.noise_contrast->value;
+	s.noise.seed = static_cast<uint32_t>(std::lround(std::max(ui.noise_seed->value, 0.0)));
+	s.layer = static_cast<int>(std::lround(ui.source_layer->value));
+	s.layer_channel = ui.source_channel->value;
 	s.border = ui.border_strength->value / 100.0;
 	s.exposure = ui.exposure->value;
 	s.view = ui.view->value;
@@ -151,6 +174,50 @@ ArrivalCache& cache_slot(EffectData* d, int index) {
 	return d->arrival[index];
 }
 
+
+// 半径の中を始点の強さ1にする（確認表示用）
+void mark_disk(ImageF& img, double cx, double cy, double r) {
+	const int x0 = std::max(0, static_cast<int>(std::floor(cx - r))), x1 = std::min(img.width - 1, static_cast<int>(std::ceil(cx + r)));
+	const int y0 = std::max(0, static_cast<int>(std::floor(cy - r))), y1 = std::min(img.height - 1, static_cast<int>(std::ceil(cy + r)));
+	for (int y = y0; y <= y1; y++)
+		for (int x = x0; x <= x1; x++)
+			if (std::hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) img.at(x, y) = 1.0f;
+}
+
+// 別レイヤーの画像を読む。値はアルファ、または輝度×アルファ（0〜1）
+// layer は画面に出ているレイヤー番号（1始まり）。"layer:N" の N は0始まりなので1を引く（docs/05 #12）
+bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int layer, int channel, ImageF& value, uint64_t& hash) {
+	wchar_t name[32];
+	std::swprintf(name, 32, L"layer:%d", layer - 1);
+	const LPCWSTR kRes = L"resource:af2_layer";
+	int lw = 0, lh = 0;
+	bool ok = v->copy_image_resource(kRes, name) && v->get_image_resource_size(kRes, &lw, &lh) && lw > 0 && lh > 0;
+	std::vector<PIXEL_RGBA> px;
+	if (ok) {
+		px.resize(static_cast<size_t>(lw) * static_cast<size_t>(lh));
+		ok = v->get_image_resource_data(kRes, px.data(), lw, lh, lw * 4, OUTPUT_PIXEL_FORMAT::RGBA);
+	}
+	v->release_image_resource(kRes);
+	// レイヤー番号の基準は未確認（docs/05 #12）。読めたかどうかと大きさを、変わったときだけログに出す
+	const int state = ok ? lw * 100000 + lh : -1;
+	if (d->last_layer != layer || d->last_layer_state != state) {
+		d->last_layer = layer;
+		d->last_layer_state = state;
+		if (ok) log::info(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読んだ（%dx%d）。object->layer=%d", layer, name, lw, lh,
+						  v->object->layer);
+		else log::warn(L"[AutoFill2] レイヤー始点：レイヤー%d（\"%ls\"）を読めない。object->layer=%d", layer, name, v->object->layer);
+	}
+	if (!ok) return false;
+	value = ImageF(lw, lh);
+	for (size_t i = 0; i < px.size(); i++) {
+		const auto& p = px[i];
+		const float a = p.a / 255.0f;
+		value.pixels[i] = channel == ui::kChannelAlpha ? a : (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * a;
+	}
+	hash = hash_bytes(px.data(), px.size() * sizeof(PIXEL_RGBA), static_cast<uint64_t>(channel));
+	return true;
+}
+
 } // namespace
 
 bool render(FILTER_PROC_VIDEO* v) {
@@ -161,44 +228,87 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const Settings s = read_settings();
 	std::lock_guard<std::mutex> lock(d->mutex);
 
-	// 1. 速度の表と、遅延を t に直す
+	// 1. 速度の表と、秒を t に直す関数（進行度モードでは「速度」欄の値で直す。決定事項）
 	const SpeedTable& table = speed_table(v, d, s);
-	const double t0 = s.drive == ui::kDriveSpeed ? table.t_at_sec(s.delay) : s.delay * s.speed;
+	auto sec_to_t = [&](double sec) { return s.drive == ui::kDriveSpeed ? table.t_at_sec(sec) : sec * s.speed; };
 
-	// 2. 入力のアルファ → キー → T
+	// 2. 入力のアルファ（と別レイヤー）→ キー → T
 	std::vector<PIXEL_RGBA> pixels(static_cast<size_t>(w) * static_cast<size_t>(h));
 	v->get_image_data(pixels.data());
 	std::vector<uint8_t> alpha8(pixels.size());
 	for (size_t i = 0; i < pixels.size(); i++) alpha8[i] = pixels[i].a;
-	Hasher hs(1);
+	Hasher hs(2);
 	hs.add(w);
 	hs.add(h);
 	hs.add_bytes(alpha8.data(), alpha8.size());
 	hs.add(s.border);
-	hs.add(s.x);
-	hs.add(s.y);
-	hs.add(s.radius);
-	hs.add(t0);
+	hs.add(s.source);
+	ImageF layer_value;
+	if (s.source == ui::kSourcePoints) {
+		hs.add(s.point_count);
+		for (int k = 0; k < s.point_count; k++) {
+			const auto& p = s.points[k];
+			hs.add(p.x);
+			hs.add(p.y);
+			hs.add(p.radius);
+			hs.add(sec_to_t(p.delay));
+		}
+	} else if (s.source == ui::kSourceNoise) {
+		const auto& n = s.noise;  // 構造体の隙間を混ぜないよう、1つずつ足す
+		hs.add(n.duration);
+		hs.add(n.complexity);
+		hs.add(n.evolution);
+		hs.add(n.scale);
+		hs.add(n.offset_x);
+		hs.add(n.offset_y);
+		hs.add(n.contrast);
+		hs.add(n.seed);
+		hs.add(s.drive);
+		hs.add(s.speed);
+		hs.add_bytes(d->speed.key.data(), d->speed.key.size());	 // 秒 → t の表
+	} else {
+		hs.add(s.layer);
+		hs.add(s.layer_channel);
+		uint64_t layer_hash = 0;
+		const bool ok = s.layer > 0 && read_layer(v, d, s.layer, s.layer_channel, layer_value, layer_hash);
+		hs.add(ok);
+		hs.add(layer_hash);
+	}
 	const uint64_t key = hs.value();
 
 	ArrivalCache& c = cache_slot(d, v->object->index);
 	if (!c.valid || c.key != key || c.width != w || c.height != h) {
 		const auto start = std::chrono::steady_clock::now();
-		ImageF alpha(w, h), speed, t;
+		ImageF alpha(w, h), speed, t, initial, strength;
 		for (size_t i = 0; i < alpha8.size(); i++) alpha.pixels[i] = alpha8[i] / 255.0f;
 		speed_from_alpha(alpha, s.border, speed);
-		Source src{ s.x + w * 0.5, s.y + h * 0.5, std::max(s.radius, 0.0), t0 };
-		const bool moved = snap_to_opaque(alpha, src.x, src.y);
-		const FmmStats st = fast_marching(speed, { src }, t);
-		pack_arrival(t, speed, c.packed);
+		std::vector<Source> sources;
+		int moved = 0;
+		if (s.source == ui::kSourcePoints) {
+			strength = ImageF(w, h, 0.0f);
+			for (int k = 0; k < s.point_count; k++) {
+				const auto& p = s.points[k];
+				Source src{ p.x + w * 0.5, p.y + h * 0.5, p.radius, sec_to_t(p.delay) };
+				if (snap_to_opaque(alpha, src.x, src.y)) moved++;
+				sources.push_back(src);
+				mark_disk(strength, src.x, src.y, std::max(p.radius, 1.0));
+			}
+		} else if (s.source == ui::kSourceNoise) {
+			noise_seeds(w, h, s.noise, sec_to_t, initial, strength);
+		} else if (!layer_value.empty()) {
+			layer_seeds(w, h, layer_value, initial, strength);
+		}
+		const FmmStats st = fast_marching(speed, sources, t, initial.empty() ? nullptr : &initial);
+		pack_arrival(t, speed, c.packed, &strength);
 		c.visible_t_max = visible_t_max(alpha, t);
 		c.key = key;
 		c.width = w;
 		c.height = h;
 		c.valid = true;
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 届いた=%d px Tの最大=%.1f 始点=(%.1f,%.1f)%ls 個別=%d %.1f ms", w, h, st.known,
-				  st.t_max, src.x - w * 0.5, src.y - h * 0.5, moved ? L"（透明なので近い所へ）" : L"", v->object->index, ms);
+		const wchar_t* kind = s.source == ui::kSourcePoints ? L"点" : s.source == ui::kSourceNoise ? L"ノイズ" : L"レイヤー";
+		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 始点=%ls%ls 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms", w, h, kind,
+				  moved ? L"（透明な点を近い所へ動かした）" : L"", st.known, st.t_max, v->object->index, ms);
 	}
 
 	// 3. 今の t
@@ -225,7 +335,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct Params {
 		float t_now, t_scale, t_vis_max;
 		int view, antialias, unused[3];
-	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : 0, s.antialias ? 1 : 0,
+	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : 0, s.antialias ? 1 : 0,
 				 { 0, 0, 0 } };
 	static_assert(sizeof(Params) % 16 == 0, "constant buffer size");
 	LPCWSTR resources[] = { kSrc, kArrival };
