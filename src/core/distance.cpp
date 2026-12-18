@@ -96,6 +96,74 @@ void distance_to_marked(const Image<uint8_t>& marked, ImageF& out) {
 	edt(w, h, cost, out);
 }
 
+namespace {
+
+// 1次元：有限のコストの点だけで下側の包絡線を作り、各 q のいちばん近い点 p を返す（無ければ −1）
+void nearest1d(const double* f, int n, int* out, std::vector<int>& v, std::vector<double>& z) {
+	v.clear();
+	z.clear();
+	for (int q = 0; q < n; q++) {
+		if (!(f[q] < 1e29)) continue;
+		while (!v.empty()) {
+			const int p = v.back();
+			const double s = ((f[q] + static_cast<double>(q) * q) - (f[p] + static_cast<double>(p) * p)) / (2.0 * q - 2.0 * p);
+			if (s <= z.back()) {
+				v.pop_back();
+				z.pop_back();
+			} else {
+				v.push_back(q);
+				z.push_back(s);
+				break;
+			}
+		}
+		if (v.empty()) {
+			v.push_back(q);
+			z.push_back(-1e300);
+		}
+	}
+	if (v.empty()) {
+		for (int q = 0; q < n; q++) out[q] = -1;
+		return;
+	}
+	size_t k = 0;
+	for (int q = 0; q < n; q++) {
+		while (k + 1 < v.size() && z[k + 1] < q) k++;
+		out[q] = v[k];
+	}
+}
+
+} // namespace
+
+void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest) {
+	const int w = marked.width, h = marked.height;
+	nearest = Image<int32_t>(w, h, -1);
+	if (w <= 0 || h <= 0) return;
+	std::vector<int> v;
+	std::vector<double> z;
+	const int n = std::max(w, h);
+	std::vector<double> f(static_cast<size_t>(n));
+	std::vector<int> idx(static_cast<size_t>(n));
+	// 列ごとに、いちばん近い印の行
+	Image<int32_t> row(w, h, -1);
+	for (int x = 0; x < w; x++) {
+		for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = marked.at(x, y) ? 0.0 : 1e30;
+		nearest1d(f.data(), h, idx.data(), v, z);
+		for (int y = 0; y < h; y++) row.at(x, y) = idx[static_cast<size_t>(y)];
+	}
+	// 行ごとに、列の結果（縦の距離の二乗）をコストにして横に解く
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const int r = row.at(x, y);
+			f[static_cast<size_t>(x)] = r < 0 ? 1e30 : static_cast<double>(r - y) * (r - y);
+		}
+		nearest1d(f.data(), w, idx.data(), v, z);
+		for (int x = 0; x < w; x++) {
+			const int c = idx[static_cast<size_t>(x)];
+			nearest.at(x, y) = c < 0 ? -1 : row.at(c, y) * w + c;
+		}
+	}
+}
+
 void blur(ImageF& img, double radius) {
 	// 箱の半径 r を3回かけると、標準偏差はおよそ r。「ぼかし」の px をその2倍くらいの広がりと見なす
 	const int r = static_cast<int>(std::lround(radius * 0.5));

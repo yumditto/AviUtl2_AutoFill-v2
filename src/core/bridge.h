@@ -1,0 +1,34 @@
+// 境界の拡張と橋（docs/01_構成案.md 3.1・3.4）。橋は A に足すだけで、見た目には出ない
+#pragma once
+#include <vector>
+
+#include "core/image.h"
+
+namespace af2 {
+
+// 境界の拡張：px > 0 で太らせ、px < 0 で細らせる（A ≧ 0.5 を形と見なす）
+void expand_border(ImageF& alpha, double px);
+
+// 線分（ピクセル座標。左上が0）
+struct Segment {
+	double x0, y0, x1, y1;
+};
+
+struct AutoBridgeStats {
+	int components = 0;	 // 形（A ≧ 0.5 の8近傍のつながり）の数
+	int bridges = 0;	 // 選んだ隙間の数
+};
+
+// 自動ブリッジ：形どうしの最短の隙間を、短い順に最小全域木で選ぶ。max_distance > 0 ならそれより長い隙間は使わない
+AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out);
+
+// 線分を太さ thickness（px）で描く（なめらかな端。重なりは大きい方）
+void draw_segments(const std::vector<Segment>& segments, double thickness, ImageF& bridge);
+
+// 別レイヤーの値を中心合わせ・等倍で置く（外は0）
+void place_centered(int width, int height, const ImageF& value, ImageF& out);
+
+// A = max(A, 橋)
+void add_bridge(ImageF& alpha, const ImageF& bridge);
+
+} // namespace af2

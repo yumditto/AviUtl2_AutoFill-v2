@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.3.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.4.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -31,6 +31,7 @@ add_library(af2core STATIC
 	src/core/noise.cpp
 	src/core/seeds.cpp
 	src/core/speed_map.cpp
+	src/core/bridge.cpp
 	src/core/speed_table.cpp
 )
 target_include_directories(af2core PUBLIC src)
@@ -78,6 +79,13 @@ if(AF2_BUILD_TESTS)
 	set_tests_properties(map_flow map_flow0 map_flowneg PROPERTIES DEPENDS cli_circle400)
 	set_tests_properties(map_border PROPERTIES DEPENDS cli_maze)
 	set_tests_properties(map_turb map_all PROPERTIES DEPENDS cli_square)
+	# S4：離れた筆画を自動ブリッジでつなぎ、始点1つで全部に届く（届かなければ終了コード3）
+	add_test(NAME cli_strokes COMMAND af2cli gen-strokes ${CMAKE_BINARY_DIR}/s4_strokes.png)
+	add_test(NAME bridge_auto COMMAND af2cli arrival-bridge ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s4_auto 0 0 3 100 -240 -60 200 30 3)
+	add_test(NAME bridge_none COMMAND af2cli arrival-bridge ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s4_none 0 0 3 100 -240 -60 200 30 3 0)
+	add_test(NAME bridge_expand COMMAND af2cli arrival-bridge ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s4_expand 6 0 3 100 -240 -60 200 30 3)
+	add_test(NAME bridge_border0 COMMAND af2cli arrival-bridge ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s4_border0 0 0 3 0 -240 -60 200 30 3 0)
+	set_tests_properties(bridge_auto bridge_none bridge_expand bridge_border0 PROPERTIES DEPENDS cli_strokes)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check

@@ -21,6 +21,7 @@ struct ArrivalCache {
 	PackedArrival packed;	   // GPU に送る形
 	float visible_t_max = 0;  // 見えている所の T の最大（進行度の100%）
 	std::vector<uint16_t> map_half;  // 速度マップ（0〜1、half。確認表示用。マップが無ければ空）
+	std::vector<uint16_t> shape_half, bridge_half;	 // 境界の拡張をした形と橋（0〜1、half。確認表示用）
 	uint64_t last_used = 0;
 };
 

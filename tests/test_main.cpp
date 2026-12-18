@@ -11,6 +11,7 @@
 #include "core/float_pack.h"
 #include "core/hash.h"
 #include "core/arrival.h"
+#include "core/bridge.h"
 #include "core/distance.h"
 #include "core/fmm.h"
 #include "core/half.h"
@@ -449,6 +450,93 @@ TEST(border_slow_is_dark_near_edges) {
 	CHECK(out.at(40, 40) > 0.99f);
 	CHECK(out.at(10, 40) < 0.5f);
 	CHECK(out.at(10, 40) < out.at(16, 40));
+}
+
+TEST(nearest_marked_matches_brute_force) {
+	af2::Image<uint8_t> m(37, 23, 0);
+	const int pts[][2] = { { 3, 4 }, { 30, 2 }, { 12, 20 }, { 25, 15 }, { 0, 22 } };
+	for (auto& p : pts) m.at(p[0], p[1]) = 1;
+	af2::Image<int32_t> n;
+	af2::nearest_marked(m, n);
+	int bad = 0;
+	for (int y = 0; y < m.height; y++) {
+		for (int x = 0; x < m.width; x++) {
+			int best = 1 << 30;
+			for (auto& p : pts) best = std::min(best, (p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y));
+			const int32_t k = n.at(x, y);
+			const int nx = k % m.width, ny = k / m.width;
+			if (k < 0 || !m.at(nx, ny) || (nx - x) * (nx - x) + (ny - y) * (ny - y) != best) bad++;
+		}
+	}
+	CHECK(bad == 0);
+	af2::Image<uint8_t> empty(5, 5, 0);
+	af2::nearest_marked(empty, n);
+	CHECK(n.at(2, 2) == -1);
+}
+
+TEST(expand_border_grows_and_shrinks) {
+	af2::ImageF a(40, 40, 0.0f);
+	for (int y = 15; y < 25; y++)
+		for (int x = 15; x < 25; x++) a.at(x, y) = 1.0f;
+	af2::ImageF g = a;
+	af2::expand_border(g, 3.0);
+	CHECK(g.at(12, 20) > 0.99f);	// 3px 外
+	CHECK(g.at(11, 20) < 0.01f);	// 4px 外
+	af2::ImageF s = a;
+	af2::expand_border(s, -3.0);
+	CHECK(s.at(17, 20) < 0.01f);	// 内側3px目
+	CHECK(s.at(18, 20) > 0.99f);	// 内側4px目
+	af2::ImageF z = a;
+	af2::expand_border(z, 0.0);
+	CHECK(z.pixels == a.pixels);
+}
+
+TEST(auto_bridges_connect_all_shapes) {
+	// 3つの四角（隙間 6px と 10px）と、遠い四角（隙間 40px）
+	af2::ImageF a(200, 60, 0.0f);
+	auto box = [&](int x0, int x1) {
+		for (int y = 20; y < 40; y++)
+			for (int x = x0; x < x1; x++) a.at(x, y) = 1.0f;
+	};
+	box(10, 30);
+	box(36, 56);
+	box(66, 86);
+	box(126, 146);
+	std::vector<af2::Segment> segs;
+	auto st = af2::auto_bridges(a, 0.0, segs);
+	CHECK(st.components == 4);
+	CHECK(st.bridges == 3);
+	// 最大距離 20 なら遠い四角にはつながない
+	st = af2::auto_bridges(a, 20.0, segs);
+	CHECK(st.bridges == 2);
+	// 橋を足すと全部つながり、始点1つで全部に届く
+	st = af2::auto_bridges(a, 0.0, segs);
+	af2::ImageF bridge(a.width, a.height, 0.0f);
+	af2::draw_segments(segs, 3.0, bridge);
+	af2::ImageF b = a;
+	af2::add_bridge(b, bridge);
+	af2::ImageF speed, t;
+	af2::speed_from_alpha(b, 1.0, speed);
+	af2::fast_marching(speed, { af2::Source{ 20.5, 30.5, 0.0, 0.0 } }, t);
+	CHECK(t.at(136, 30) != af2::kNever);
+	af2::ImageF speed0, t0;
+	af2::speed_from_alpha(a, 1.0, speed0);
+	af2::fast_marching(speed0, { af2::Source{ 20.5, 30.5, 0.0, 0.0 } }, t0);
+	CHECK(t0.at(136, 30) == af2::kNever);
+	// 1つだけなら橋なし
+	af2::ImageF one(30, 30, 0.0f);
+	one.at(5, 5) = 1.0f;
+	st = af2::auto_bridges(one, 0.0, segs);
+	CHECK(st.components == 1 && segs.empty());
+}
+
+TEST(draw_segments_thickness) {
+	af2::ImageF b(50, 20, 0.0f);
+	af2::draw_segments({ af2::Segment{ 5, 10, 45, 10 } }, 4.0, b);
+	CHECK(b.at(25, 9) > 0.99f);	  // 中心 9.5, 距離 0.5
+	CHECK(b.at(25, 11) > 0.99f);  // 距離 1.5
+	CHECK(b.at(25, 13) < 0.01f);  // 距離 3.5
+	CHECK(b.at(25, 0) == 0.0f);
 }
 
 int main() {

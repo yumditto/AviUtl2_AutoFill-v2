@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/arrival.h"
+#include "core/bridge.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/hash.h"
@@ -57,6 +58,16 @@ struct Settings {
 	TurbulenceParams turbulence;
 	int map_layer = 0;
 	int map_channel = ui::kChannelLuma;
+	// 境界とブリッジ
+	double border_expand = 0.0;
+	bool bridge_auto = true;
+	double bridge_max_distance = 0.0;  // 0 = 無制限
+	bool bridge_lines = false;
+	int bridge_layer = 0;
+	int bridge_channel = ui::kChannelAlpha;
+	double bridge_thickness = 3.0;
+	int line_count = 0;
+	ui::BridgeLines::Line lines[ui::BridgeLines::kMaxLines] = {};
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -106,6 +117,19 @@ Settings read_settings() {
 	s.turbulence.seed = static_cast<uint32_t>(std::lround(std::max(ui.turb_seed->value, 0.0)));
 	s.map_layer = static_cast<int>(std::lround(ui.map_layer->value));
 	s.map_channel = ui.map_channel->value;
+	s.border_expand = ui.border_expand->value;
+	s.bridge_auto = ui.bridge_auto->value;
+	s.bridge_max_distance = std::max(ui.bridge_max_distance->value, 0.0);
+	s.bridge_lines = ui.bridge_lines->value;
+	s.bridge_layer = static_cast<int>(std::lround(ui.bridge_layer->value));
+	s.bridge_channel = ui.bridge_channel->value;
+	s.bridge_thickness = std::max(ui.bridge_thickness->value, 0.0);
+	// 線データ（保存された大きさが足りないときは使わない）
+	const auto* data = ui.bridge_data;
+	if (data && data->value && data->size >= static_cast<int>(sizeof(ui::BridgeLines))) {
+		s.line_count = std::clamp(data->value->count, 0, ui::BridgeLines::kMaxLines);
+		for (int i = 0; i < s.line_count; i++) s.lines[i] = data->value->lines[i];
+	}
 	s.exposure = ui.exposure->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
@@ -339,6 +363,30 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(t.contrast);
 		hs.add(t.seed);
 	}
+	// 境界とブリッジ
+	hs.add(s.border_expand);
+	hs.add(s.bridge_auto);
+	if (s.bridge_auto) hs.add(s.bridge_max_distance);
+	hs.add(s.bridge_thickness);
+	hs.add(s.bridge_lines);
+	if (s.bridge_lines) {
+		hs.add(s.line_count);
+		for (int i = 0; i < s.line_count; i++) {
+			hs.add(s.lines[i].x0);
+			hs.add(s.lines[i].y0);
+			hs.add(s.lines[i].x1);
+			hs.add(s.lines[i].y1);
+		}
+	}
+	ImageF bridge_layer_value;
+	hs.add(s.bridge_layer);
+	if (s.bridge_layer > 0) {
+		uint64_t h2 = 0;
+		const bool ok = read_layer(v, d, kLayerBridge, s.bridge_layer, s.bridge_channel, bridge_layer_value, h2);
+		hs.add(ok);
+		hs.add(h2);
+		hs.add(s.bridge_channel);
+	}
 	ImageF map_layer_value;
 	hs.add(s.map_layer);
 	if (s.map_layer > 0) {
@@ -355,11 +403,42 @@ bool render(FILTER_PROC_VIDEO* v) {
 		const auto start = std::chrono::steady_clock::now();
 		ImageF alpha(w, h), speed, t, initial, strength;
 		for (size_t i = 0; i < alpha8.size(); i++) alpha.pixels[i] = alpha8[i] / 255.0f;
-		speed_from_alpha(alpha, s.border, speed);
+		// 境界の拡張 → 橋（自動・線・レイヤー）。橋は A に足すだけで、見た目には出ない
+		ImageF shape = alpha;
+		expand_border(shape, s.border_expand);
+		ImageF bridge(w, h, 0.0f);
+		AutoBridgeStats bs{};
+		if (s.bridge_auto) {
+			std::vector<Segment> segs;
+			bs = auto_bridges(shape, s.bridge_max_distance, segs);
+			draw_segments(segs, s.bridge_thickness, bridge);
+		}
+		if (s.bridge_lines && s.line_count > 0) {
+			std::vector<Segment> segs;
+			for (int i = 0; i < s.line_count; i++) {
+				const auto& l = s.lines[i];
+				segs.push_back(Segment{ l.x0 + w * 0.5, l.y0 + h * 0.5, l.x1 + w * 0.5, l.y1 + h * 0.5 });
+			}
+			draw_segments(segs, s.bridge_thickness, bridge);
+		}
+		if (!bridge_layer_value.empty()) {
+			ImageF placed;
+			place_centered(w, h, bridge_layer_value, placed);
+			add_bridge(bridge, placed);
+		}
+		ImageF reach = shape;  // 塗りが通れる所
+		add_bridge(reach, bridge);
+		speed_from_alpha(reach, s.border, speed);
+		c.shape_half.resize(shape.pixels.size());
+		c.bridge_half.resize(bridge.pixels.size());
+		for (size_t i = 0; i < shape.pixels.size(); i++) {
+			c.shape_half[i] = float_to_half(std::clamp(shape.pixels[i], 0.0f, 1.0f));
+			c.bridge_half[i] = float_to_half(std::clamp(bridge.pixels[i], 0.0f, 1.0f));
+		}
 		// 速度マップ：オンにした種類を掛け合わせて F に掛ける
 		ImageF m, map;
 		if (s.map_border) {
-			border_slow_map(alpha, s.border_slow, map);
+			border_slow_map(shape, s.border_slow, map);
 			multiply_into(m, map);
 		}
 		if (s.map_flow) {
@@ -368,7 +447,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 				const auto& p = pixels[i];
 				luma.pixels[i] = (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * (p.a / 255.0f);
 			}
-			flow_map(alpha, luma, s.flow, map);
+			flow_map(shape, luma, s.flow, map);
 			multiply_into(m, map);
 		}
 		if (s.map_turbulence) {
@@ -392,7 +471,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 			for (int k = 0; k < s.point_count; k++) {
 				const auto& p = s.points[k];
 				Source src{ p.x + w * 0.5, p.y + h * 0.5, p.radius, sec_to_t(p.delay) };
-				if (snap_to_opaque(alpha, src.x, src.y)) moved++;
+				if (snap_to_opaque(reach, src.x, src.y)) moved++;
 				sources.push_back(src);
 				mark_disk(strength, src.x, src.y, std::max(p.radius, 1.0));
 			}
@@ -410,8 +489,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 		c.valid = true;
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		const wchar_t* kind = s.source == ui::kSourcePoints ? L"点" : s.source == ui::kSourceNoise ? L"ノイズ" : L"レイヤー";
-		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 始点=%ls%ls 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms", w, h, kind,
-				  moved ? L"（透明な点を近い所へ動かした）" : L"", st.known, st.t_max, v->object->index, ms);
+		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 始点=%ls%ls 形=%d 自動の橋=%d 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms", w, h,
+				  kind, moved ? L"（透明な点を近い所へ動かした）" : L"", bs.components, bs.bridges, s.bridge_lines ? s.line_count : 0, st.known,
+				  st.t_max, v->object->index, ms);
 	}
 
 	// 3. 今の t
@@ -438,6 +518,14 @@ bool render(FILTER_PROC_VIDEO* v) {
 		const uint16_t one = float_to_half(1.0f);
 		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) map_upload[i * 4 + 2] = c.map_half.empty() ? one : c.map_half[i];
 		upload = map_upload.data();
+	} else if (s.view == ui::kViewBorders && c.shape_half.size() == static_cast<size_t>(w) * h) {
+		// 境界とブリッジの表示では R = 形、G = 橋 を送る
+		map_upload = c.packed.data;
+		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) {
+			map_upload[i * 4 + 0] = c.shape_half[i];
+			map_upload[i * 4 + 1] = c.bridge_half[i];
+		}
+		upload = map_upload.data();
 	}
 	if (!v->set_image_resource_data(kArrival, upload, w, h, w * 8, INPUT_PIXEL_FORMAT::HF64)) {
 		log::warn(L"[AutoFill2] 描画：Tの送信に失敗");
@@ -447,7 +535,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct Params {
 		float t_now, t_scale, t_vis_max;
 		int view, antialias, unused[3];
-	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 0, s.antialias ? 1 : 0,
+	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : s.view == ui::kViewBorders ? 4 : 0, s.antialias ? 1 : 0,
 				 { 0, 0, 0 } };
 	static_assert(sizeof(Params) % 16 == 0, "constant buffer size");
 	LPCWSTR resources[] = { kSrc, kArrival };
