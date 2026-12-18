@@ -1,0 +1,30 @@
+// 到達時間 T の計算（Fast Marching Method、docs/01_構成案.md 3章）
+// |∇T| = 1/F を、始点から外へ向かって解く。F = 0 の所には届かない（T = 無限大）
+#pragma once
+#include <limits>
+#include <vector>
+
+#include "core/image.h"
+
+namespace af2 {
+
+constexpr float kNever = std::numeric_limits<float>::infinity();
+
+// 始点。座標は画像の左上を(0,0)とする連続座標（ピクセル(i,j)の中心は(i+0.5, j+0.5)）
+struct Source {
+	double x = 0.0;
+	double y = 0.0;
+	double radius = 0.0;  // この半径の中は t0 で塗られる
+	double t0 = 0.0;	  // 始まる t（遅延を t に直した物）
+};
+
+struct FmmStats {
+	int known = 0;		 // 届いたピクセルの数
+	float t_max = 0.0f;	 // 届いた所の T の最大
+};
+
+// speed：各ピクセルの F（0以上。0なら届かない）
+// out：T（届かない所は kNever）
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out);
+
+} // namespace af2

@@ -117,8 +117,8 @@ int main() {
 		std::wstring target = r->name;
 		std::wstring cond = r->condition_name ? r->condition_name : L"";
 		if (!named.count(target)) fail("非表示ルールの対象がない: " + utf8(target));
-		// グループを隠すと中の項目が出たままになる（実機、未確認事項5）。ボタンだけのグループと確認用だけ許す
-		if (group_names.count(target) && target != L"ブリッジ線" && target.rfind(L"確認::", 0) != 0)
+		// グループを隠すと中の項目が出たままになる（実機、未確認事項5）。ボタンだけのグループだけ許す
+		if (group_names.count(target) && target != L"ブリッジ線")
 			fail("グループを隠すルールは中の項目に付け直す: " + utf8(target));
 		if (!conditions_ok.count(cond)) fail("非表示ルールの条件がチェックか選択でない: " + utf8(target) + " ← " + utf8(cond));
 	}

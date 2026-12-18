@@ -1,0 +1,41 @@
+// 塗りの描画（S1：塗り1を元画像で塗る、到達時間の確認表示）
+// t0 = 元画像（乗算済み）、t1 = T と F（R = hi、G = lo × 2048、B = F。src/core/half.h）
+Texture2D<float4> src : register(t0);
+Texture2D<float4> arrival : register(t1);
+
+cbuffer Params : register(b0) {
+	float t_now;	  // 今の t
+	float t_scale;	  // T = (hi + lo/2048) × t_scale
+	float t_vis_max;  // 見えている所の T の最大（色の帯に使う）
+	int view;		  // 0 = 結果、1 = 到達時間
+	int antialias;	  // 1 = 先端をなめらかにする
+	int3 unused;
+};
+
+// 10本の色の帯（赤→黄→緑→水色→青→紫）
+float3 band_color(float u) {
+	float b = floor(saturate(u) * 10.0) / 10.0;
+	float h = b * 5.0;
+	float3 c = saturate(float3(abs(h - 3.0) - 1.0, 2.0 - abs(h - 2.0), 2.0 - abs(h - 4.0)));
+	return c * (((uint(saturate(u) * 10.0) & 1u) != 0u) ? 0.8 : 1.0);
+}
+
+float4 psmain(float4 pos : SV_Position) : SV_Target {
+	int3 p = int3(int2(pos.xy), 0);
+	float4 c = src.Load(p);
+	float4 a = arrival.Load(p);
+	bool never = a.r > 2.0;
+	float T = (a.r + a.g / 2048.0) * t_scale;
+	float F = a.b;
+
+	if (view == 1) {
+		if (c.a <= 0.0) return float4(0, 0, 0, 0);
+		float3 col = never ? float3(0.5, 0.5, 0.5) : band_color(T / max(t_vis_max, 1e-6));
+		if (!never && abs(t_now - T) * F < 1.0) col = float3(1, 1, 1);  // 今の先端
+		return float4(col * c.a, c.a);
+	}
+
+	if (never) return float4(0, 0, 0, 0);
+	float cover = antialias ? saturate((t_now - T) * F + 0.5) : (T <= t_now ? 1.0 : 0.0);
+	return c * cover;
+}

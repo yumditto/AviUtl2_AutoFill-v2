@@ -1,0 +1,43 @@
+#include "core/half.h"
+
+#include <algorithm>
+
+#include "core/fmm.h"
+
+namespace af2 {
+
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out) {
+	const size_t n = t.pixels.size();
+	float t_max = 0.0f;
+	for (float v : t.pixels)
+		if (v != kNever) t_max = std::max(t_max, v);
+	out.scale = t_max > 1e-6f ? t_max : 1.0f;
+	out.data.resize(n * 4);
+	const double inv = 1.0 / out.scale;
+	const uint16_t one = float_to_half(1.0f);
+	for (size_t i = 0; i < n; i++) {
+		uint16_t* p = &out.data[i * 4];
+		const float v = t.pixels[i];
+		if (v == kNever) {
+			p[0] = float_to_half(kNeverMark);
+			p[1] = 0;
+		} else {
+			const double u = static_cast<double>(v) * inv;
+			const uint16_t hi = float_to_half(static_cast<float>(u));
+			const double rest = u - static_cast<double>(half_to_float(hi));
+			p[0] = hi;
+			p[1] = float_to_half(static_cast<float>(rest * kLoScale));
+		}
+		p[2] = float_to_half(i < speed.pixels.size() ? speed.pixels[i] : 0.0f);
+		p[3] = one;
+	}
+}
+
+float unpack_arrival_t(const PackedArrival& p, size_t pixel) {
+	const float hi = half_to_float(p.data[pixel * 4 + 0]);
+	if (hi > kNeverMark * 0.5f) return kNever;
+	const float lo = half_to_float(p.data[pixel * 4 + 1]);
+	return (hi + lo / kLoScale) * p.scale;
+}
+
+} // namespace af2
