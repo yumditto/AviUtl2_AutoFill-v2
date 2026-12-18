@@ -1,0 +1,40 @@
+#:schema ./.aviutl2-cli/aviutl2.schema.json
+# aviutl2-cli（https://github.com/sevenc-nanashi/aviutl2-cli）の設定
+# ビルドとパッケージ作成：au2 release   （CI では .github/workflows/build.yml が実行する）
+
+[project]
+id = "AutoFill2"
+name = "AutoFill2"
+version = "0.0.1"
+
+[build_group]
+cmake_debug = [
+  "cmake -S . -B build -A x64 -DAF2_BUILD_TESTS=OFF -DAF2_VERSION=%AU2_PROJECT_VERSION%",
+  "cmake --build build --config Debug",
+]
+cmake_release = [
+  "cmake -S . -B build -A x64 -DAF2_BUILD_TESTS=OFF -DAF2_VERSION=%AU2_PROJECT_VERSION%",
+  "cmake --build build --config Release",
+]
+
+[artifacts.autofill2_auf2]
+destination = "Plugin/AutoFill2/AutoFill2.auf2"
+
+[artifacts.autofill2_auf2.profiles.debug]
+build = { group = "cmake_debug" }
+source = "build/Debug/AutoFill2.dll"
+
+[artifacts.autofill2_auf2.profiles.release]
+build = { group = "cmake_release" }
+source = "build/Release/AutoFill2.dll"
+
+[development]
+aviutl2_version = "latest"
+
+[release]
+package_template = "package/package.txt"
+package_id = "AutoFill2"
+package_name = "AutoFill2（仮）"
+package_information = "AutoFill2（仮） v{version}"
+uninstall_subfolder_file = true
+zip_name = "AutoFill2-v{version}"

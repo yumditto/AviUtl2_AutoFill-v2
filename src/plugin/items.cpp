@@ -1,0 +1,397 @@
+#include "items.h"
+
+#include <deque>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "buttons.h"
+
+namespace af2::ui {
+
+namespace {
+
+using Op = FILTER_ITEM_HIDE_RULE::OPERATOR;
+
+// 選択肢（FILTER_ITEM_SELECT は非constのポインタを取るので静的な配列にする）
+FILTER_ITEM_SELECT::ITEM g_drive_list[] = { { L"速度", kDriveSpeed }, { L"進行度", kDriveProgress }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_source_list[] = {
+	{ L"点", kSourcePoints }, { L"ノイズ", kSourceNoise }, { L"レイヤー", kSourceLayer }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_count_list[] = { { L"1", 1 }, { L"2", 2 }, { L"3", 3 }, { L"4", 4 }, { L"5", 5 }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_view_list[] = { { L"結果", kViewResult },
+										   { L"始点", kViewSeeds },
+										   { L"速度マップ", kViewSpeedMap },
+										   { L"境界とブリッジ", kViewBorders },
+										   { L"到達時間", kViewArrival },
+										   { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_source_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_map_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_bridge_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }, { L"エッジ検出", kOutlineEdges }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_fill_mode_list[] = {
+	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_mapping_list[] = { { L"軌跡", kMapTrail }, { L"到達順", kMapAge }, { L"フィット", kMapFit }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_blend_list[] = { { L"通常", kBlendNormal },
+											{ L"加算", kBlendAdd },
+											{ L"減算", kBlendSub },
+											{ L"乗算", kBlendMul },
+											{ L"スクリーン", kBlendScreen },
+											{ L"オーバーレイ", kBlendOverlay },
+											{ L"比較(明)", kBlendLighten },
+											{ L"比較(暗)", kBlendDarken },
+											{ L"差分", kBlendDiff },
+											{ L"シルエット", kBlendSilhouette },
+											{ L"ステンシル", kBlendStencil },
+											{ nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_composite_list[] = {
+	{ L"なし", kCompositeNone }, { L"元画像", kCompositeInput }, { L"速度マップ", kCompositeSpeedMap }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_resolution_list[] = { { L"1/2", kResHalf }, { L"等倍", kResFull }, { L"2倍", kResDouble }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_preset_list[] = { { L"（S7で追加）", 0 }, { nullptr, 0 } };
+
+constexpr double kPosRange = 10000.0;
+constexpr double kAngleRange = 36000.0;
+constexpr double kSeedMax = 99999.0;
+
+// 項目を作って並べる。名前の文字列と項目は最後まで解放しない（プラグインの寿命と同じ）
+class Builder {
+public:
+	LPCWSTR name(std::wstring s) {
+		names_.push_back(std::move(s));
+		return names_.back().c_str();
+	}
+
+	template <typename T, typename... Args>
+	T* add(Args&&... args) {
+		auto* p = new T(std::forward<Args>(args)...);
+		list_.push_back(p);
+		return p;
+	}
+
+	FILTER_ITEM_TRACK* track(LPCWSTR n, double value, double s, double e, double step, LPCWSTR zero_display = nullptr) {
+		return add<FILTER_ITEM_TRACK>(n, value, s, e, step, zero_display);
+	}
+
+	// X・Y のトラック。FILTER_ITEM_TRACK_GROUP はSDKの例どおりでも起動時に落ちたので、普通のトラックとして並べる（未確認事項3）
+	void xy(LPCWSTR x_name, LPCWSTR y_name, double x, double y, FILTER_ITEM_TRACK** out_x, FILTER_ITEM_TRACK** out_y) {
+		auto* tx = new FILTER_ITEM_TRACK(x_name, x, -kPosRange, kPosRange, 0.1);
+		auto* ty = new FILTER_ITEM_TRACK(y_name, y, -kPosRange, kPosRange, 0.1);
+		list_.push_back(tx);
+		list_.push_back(ty);
+		*out_x = tx;
+		*out_y = ty;
+	}
+
+	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
+
+	void** finish() {
+#if AF2_DIAG
+		add_hide_test_items();
+#endif
+		// グループを隠すルールは、グループの中の項目それぞれに付け直す。
+		// 実機では、グループを隠すと見出しだけ消え、中の項目は自分のルールも効かずに出たままになった（未確認事項5）。
+		// ボタンは非表示ルールの対象外なので、ボタンだけのグループはグループのルールを残す
+		std::vector<Rule> rules;
+		for (auto& r : rules_) {
+			auto members = group_members(r.target);
+			if (!members.found) {
+				rules.push_back(r);
+				continue;
+			}
+			for (LPCWSTR m : members.names) rules.push_back({ m, r.condition, r.op, r.value });
+			if (members.names.empty() || members.has_button) rules.push_back(r);
+		}
+#if AF2_DIAG
+		rules.insert(rules.end(), test_rules_.begin(), test_rules_.end());
+#endif
+		// 非表示ルールは最後にまとめて並べる
+		for (auto& r : rules) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
+		list_.push_back(nullptr);
+		return list_.data();
+	}
+
+	int count() const { return static_cast<int>(list_.size()) - 1; }
+
+private:
+	struct Rule {
+		LPCWSTR target;
+		LPCWSTR condition;
+		Op op;
+		int value;
+	};
+	struct Head {
+		LPCWSTR type;
+		LPCWSTR name;
+	};
+	struct Members {
+		bool found = false;
+		bool has_button = false;
+		std::vector<LPCWSTR> names;	 // 値を持つ項目と区切り
+	};
+
+	// グループの中（次のグループまで）の項目の名前
+	Members group_members(LPCWSTR group) const {
+		Members m;
+		const std::wstring target = group;
+		bool inside = false;
+		for (void* p : list_) {
+			const auto* h = static_cast<const Head*>(p);
+			const std::wstring type = h->type;
+			if (type == L"group") {
+				if (inside) break;
+				inside = (h->name && target == h->name);
+				m.found = m.found || inside;
+				continue;
+			}
+			if (!inside) continue;
+			if (type == L"button") {
+				m.has_button = true;
+				continue;
+			}
+			if (type == L"hiderule" || !h->name) continue;
+			m.names.push_back(h->name);
+		}
+		return m;
+	}
+
+#if AF2_DIAG
+	// S0の確認用：非表示ルールの動きを実機で見るための項目（未確認事項5）。この関数は finish の中で
+	// グループのルールを付け直す前に呼ぶが、確認用のグループは付け直しの対象から外すため別名で記録する
+	void add_hide_test_items() {
+		add<FILTER_ITEM_GROUP>(L"確認（S0だけ）", true);
+		add<FILTER_ITEM_CHECK>(L"確認::A", false);
+		add<FILTER_ITEM_CHECK>(L"確認::B", false);
+		add<FILTER_ITEM_TRACK>(L"確認::1 Aで出る", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_TRACK>(L"確認::2 AとBのルール", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"確認::3 Aで出るグループ", true);
+		add<FILTER_ITEM_TRACK>(L"確認::4 グループの中", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_TRACK>(L"確認::5 グループの中、Bで出る", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"確認::6 Aで出るグループ（終端つき）", true);
+		add<FILTER_ITEM_TRACK>(L"確認::7 終端つきグループの中", 0.0, 0.0, 100.0, 1.0);
+		add<FILTER_ITEM_GROUP>(L"", true);	// グループの終端（SDK：設定名を空にするとグループの終端）
+		add<FILTER_ITEM_TRACK>(L"確認::8 終端の後", 0.0, 0.0, 100.0, 1.0);
+		test_rules_ = {
+			{ L"確認::1 Aで出る", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::2 AとBのルール", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::2 AとBのルール", L"確認::B", Op::EQUAL, 0 },
+			{ L"確認::3 Aで出るグループ", L"確認::A", Op::EQUAL, 0 },
+			{ L"確認::5 グループの中、Bで出る", L"確認::B", Op::EQUAL, 0 },
+			{ L"確認::6 Aで出るグループ（終端つき）", L"確認::A", Op::EQUAL, 0 },
+		};
+	}
+	std::vector<Rule> test_rules_;
+#endif
+	std::deque<std::wstring> names_;
+	std::vector<void*> list_;
+	std::vector<Rule> rules_;
+};
+
+struct State {
+	Items items{};
+	Builder builder;
+	void** list = nullptr;
+};
+
+State* build() {
+	auto* st = new State();
+	auto& b = st->builder;
+	auto& it = st->items;
+
+	//------------------------------------------------------------------
+	// 基本（開いておく）
+	b.add<FILTER_ITEM_GROUP>(L"基本", true);
+	it.drive = b.add<FILTER_ITEM_SELECT>(L"進め方", kDriveSpeed, g_drive_list);
+	it.speed = b.track(L"速度", 500.0, 0.0, 10000.0, 0.1);
+	it.progress = b.track(L"進行度", 0.0, 0.0, 100.0, 0.01);
+	it.source = b.add<FILTER_ITEM_SELECT>(L"始点", kSourcePoints, g_source_list);
+	it.point_count = b.add<FILTER_ITEM_SELECT>(L"点の数", 1, g_count_list);
+	b.xy(L"点1::X", L"点1::Y", 0.0, 0.0, &it.point[0].x, &it.point[0].y);
+	it.point[0].radius = b.track(L"点1::半径", 4.0, 0.0, 1000.0, 0.1);
+	it.point[0].delay = b.track(L"点1::遅延", 0.0, 0.0, 100.0, 0.01);
+	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
+	it.fill_count = b.add<FILTER_ITEM_SELECT>(L"塗りの数", 1, g_count_list);
+	it.view = b.add<FILTER_ITEM_SELECT>(L"表示", kViewResult, g_view_list);
+
+	b.hide(L"進行度", L"進め方", Op::EQUAL, kDriveSpeed);
+	b.hide(L"点の数", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::X", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::Y", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::半径", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1::遅延", L"始点", Op::NOT_EQUAL, kSourcePoints);
+
+	//------------------------------------------------------------------
+	// 点2〜5
+	b.add<FILTER_ITEM_GROUP>(L"点2〜5", true);
+	b.hide(L"点2〜5", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	// 点の数による非表示は、中の項目それぞれに付ける（下のループ）
+	const double default_xy[kMaxPoints][2] = { { 0, 0 }, { -100, 0 }, { 100, 0 }, { 0, -100 }, { 0, 100 } };
+	for (int k = 2; k <= kMaxPoints; k++) {
+		auto& p = it.point[k - 1];
+		std::wstring prefix = L"点" + std::to_wstring(k);
+		LPCWSTR sep = b.name(prefix);
+		b.add<FILTER_ITEM_SEPARATOR>(sep);
+		LPCWSTR px = b.name(prefix + L"::X");
+		LPCWSTR py = b.name(prefix + L"::Y");
+		b.xy(px, py, default_xy[k - 1][0], default_xy[k - 1][1], &p.x, &p.y);
+		LPCWSTR radius = b.name(prefix + L"::半径");
+		LPCWSTR delay = b.name(prefix + L"::遅延");
+		p.radius = b.track(radius, 4.0, 0.0, 1000.0, 0.1);
+		p.delay = b.track(delay, 0.0, 0.0, 100.0, 0.01);
+		for (LPCWSTR target : { sep, px, py, radius, delay }) b.hide(target, L"点の数", Op::LESS, k);
+	}
+
+	//------------------------------------------------------------------
+	// ノイズ始点
+	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", true);
+	b.hide(L"ノイズ始点", L"始点", Op::NOT_EQUAL, kSourceNoise);
+	it.noise_duration = b.track(L"ノイズ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
+	it.noise_complexity = b.track(L"ノイズ始点::複雑さ", 4.0, 1.0, 10.0, 1.0);
+	it.noise_evolution = b.track(L"ノイズ始点::変化", 0.0, -kAngleRange, kAngleRange, 0.1);
+	it.noise_scale = b.track(L"ノイズ始点::大きさ", 200.0, 1.0, 5000.0, 0.1);
+	b.xy(L"ノイズ始点::X", L"ノイズ始点::Y", 0.0, 0.0, &it.noise_x, &it.noise_y);
+	it.noise_contrast = b.track(L"ノイズ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
+	it.noise_seed = b.track(L"ノイズ始点::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	//------------------------------------------------------------------
+	// レイヤー始点
+	b.add<FILTER_ITEM_GROUP>(L"レイヤー始点", true);
+	b.hide(L"レイヤー始点", L"始点", Op::NOT_EQUAL, kSourceLayer);
+	it.source_layer = b.track(L"レイヤー始点::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
+	it.source_channel = b.add<FILTER_ITEM_SELECT>(L"レイヤー始点::チャンネル", kChannelAlpha, g_source_channel_list);
+
+	//------------------------------------------------------------------
+	// 速度マップ
+	b.add<FILTER_ITEM_GROUP>(L"速度マップ", false);
+	it.map_influence = b.track(L"速度マップ::影響度", 100.0, -400.0, 400.0, 0.1);
+	it.map_border = b.add<FILTER_ITEM_CHECK>(L"境界で減速", false);
+	it.map_border_blur = b.track(L"境界で減速::ぼかし", 10.0, 0.0, 500.0, 0.1);
+	it.map_border_erode = b.track(L"境界で減速::侵食", 2.0, 0.0, 500.0, 0.1);
+	it.map_flow = b.add<FILTER_ITEM_CHECK>(L"形に沿う流れ", true);
+	it.map_turbulence = b.add<FILTER_ITEM_CHECK>(L"乱流ノイズ", false);
+	it.map_layer = b.track(L"速度マップ::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
+	it.map_channel = b.add<FILTER_ITEM_SELECT>(L"速度マップ::チャンネル", kChannelLuma, g_map_channel_list);
+	b.hide(L"境界で減速::ぼかし", L"境界で減速", Op::EQUAL, 0);
+	b.hide(L"境界で減速::侵食", L"境界で減速", Op::EQUAL, 0);
+
+	//------------------------------------------------------------------
+	// 形に沿う流れ
+	b.add<FILTER_ITEM_GROUP>(L"流れ::形に沿う流れ", false);
+	b.hide(L"流れ::形に沿う流れ", L"形に沿う流れ", Op::EQUAL, 0);
+	it.flow_outline = b.add<FILTER_ITEM_SELECT>(L"流れ::輪郭", kOutlineAlpha, g_outline_list);
+	it.flow_threshold = b.track(L"流れ::しきい値", 50.0, 0.0, 100.0, 0.1);
+	it.flow_smoothness = b.track(L"流れ::なめらかさ", 2.0, 0.0, 50.0, 0.1);
+	it.flow_lines = b.track(L"流れ::筋の数", 4.0, 1.0, 50.0, 1.0);
+	it.flow_line_width = b.track(L"流れ::筋の幅", 40.0, 0.0, 100.0, 0.1);
+	it.flow_inset = b.track(L"流れ::縁からの距離", 1.0, 0.0, 100.0, 0.1);
+	it.flow_softness = b.track(L"流れ::やわらかさ", 50.0, 0.0, 100.0, 0.1);
+	it.flow_invert = b.add<FILTER_ITEM_CHECK>(L"流れ::反転", false);
+	b.hide(L"流れ::なめらかさ", L"流れ::輪郭", Op::EQUAL, kOutlineAlpha);
+
+	//------------------------------------------------------------------
+	// 乱流ノイズ
+	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", false);
+	b.hide(L"乱流::乱流ノイズ", L"乱流ノイズ", Op::EQUAL, 0);
+	it.turb_complexity = b.track(L"乱流::複雑さ", 3.0, 1.0, 10.0, 1.0);
+	it.turb_evolution = b.track(L"乱流::変化", 0.0, -kAngleRange, kAngleRange, 0.1);
+	it.turb_scale = b.track(L"乱流::大きさ", 100.0, 1.0, 5000.0, 0.1);
+	it.turb_brightness = b.track(L"乱流::明るさ", 0.0, -100.0, 100.0, 0.1);
+	it.turb_contrast = b.track(L"乱流::コントラスト", 100.0, 0.0, 1000.0, 0.1);
+	it.turb_seed = b.track(L"乱流::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	//------------------------------------------------------------------
+	// 境界とブリッジ
+	b.add<FILTER_ITEM_GROUP>(L"境界とブリッジ", false);
+	it.border_expand = b.track(L"境界の拡張", 0.0, -100.0, 100.0, 0.1);
+	it.bridge_auto = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::自動", true);
+	it.bridge_max_distance = b.track(L"ブリッジ::最大距離", 0.0, 0.0, 5000.0, 1.0, L"無制限");
+	it.bridge_lines = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::線", false);
+	it.bridge_layer = b.track(L"ブリッジ::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
+	it.bridge_channel = b.add<FILTER_ITEM_SELECT>(L"ブリッジ::チャンネル", kChannelAlpha, g_bridge_channel_list);
+	it.bridge_thickness = b.track(L"ブリッジ::太さ", 3.0, 1.0, 200.0, 0.1);
+	it.bridge_data = b.add<FILTER_ITEM_DATA<BridgeLines>>(L"ブリッジ::線データ");
+	b.hide(L"ブリッジ::最大距離", L"ブリッジ::自動", Op::EQUAL, 0);
+
+	// ボタンは非表示ルールの対象外なので、グループごと隠す
+	b.add<FILTER_ITEM_GROUP>(L"ブリッジ線", true);
+	b.hide(L"ブリッジ線", L"ブリッジ::線", Op::EQUAL, 0);
+	b.add<FILTER_ITEM_BUTTON>(L"線を追加", &buttons::on_add_bridge_line);
+	b.add<FILTER_ITEM_BUTTON>(L"線を削除", &buttons::on_remove_bridge_line);
+
+	//------------------------------------------------------------------
+	// 塗り1〜5
+	for (int k = 1; k <= kMaxFills; k++) {
+		auto& f = it.fill[k - 1];
+		std::wstring g = L"塗り" + std::to_wstring(k);
+		auto n = [&](const wchar_t* s) { return b.name(g + L"::" + s); };
+		LPCWSTR group = b.name(g);
+		b.add<FILTER_ITEM_GROUP>(group, false);
+		if (k >= 2) b.hide(group, L"塗りの数", Op::LESS, k);
+
+		LPCWSTR mode = n(L"塗り方");
+		f.mode = b.add<FILTER_ITEM_SELECT>(mode, k == 1 ? kFillOriginal : kFillColor, g_fill_mode_list);
+		LPCWSTR color = n(L"色");
+		f.color = b.add<FILTER_ITEM_COLOR>(color, FILTER_ITEM_COLOR::FLAG_USE_ALPHA_CHANNEL, PIXEL_RGBA(255, 255, 255, 255));
+		LPCWSTR gradient = n(L"グラデーション");
+		f.gradient = b.add<FILTER_ITEM_COLOR_LIST<kGradientColors>>(
+			gradient, FILTER_ITEM_COLOR_LIST_FLAG::USE_POSITION | FILTER_ITEM_COLOR_LIST_FLAG::USE_ALPHA_CHANNEL,
+			PIXEL_RGBA(255, 255, 255, 255), PIXEL_RGBA(64, 192, 255, 255));
+		f.gradient->value[0].position = 0;
+		f.gradient->value[1].position = 10000;
+		LPCWSTR mapping = n(L"割り当て");
+		f.mapping = b.add<FILTER_ITEM_SELECT>(mapping, kMapTrail, g_mapping_list);
+		f.duration = b.track(n(L"持続時間"), 1.0, 0.01, 100.0, 0.01);
+		f.start = b.track(n(L"開始"), 0.0, 0.0, 1000.0, 0.1);
+		f.end = b.track(n(L"終了"), 0.0, 0.0, 1000.0, 0.1, L"なし");
+		f.repeat = b.track(n(L"繰り返し"), 1.0, 1.0, 50.0, 1.0);
+		f.grow = b.track(n(L"拡大縮小"), 0.0, -200.0, 200.0, 0.1);
+		f.blur = b.track(n(L"ぼかし"), 0.0, 0.0, 500.0, 0.1);
+		f.displace = b.track(n(L"ディスプレイス"), 0.0, 0.0, 500.0, 0.1);
+		f.displace_size = b.track(n(L"大きさ"), 50.0, 1.0, 2000.0, 0.1);
+		f.seed = b.track(n(L"シード"), 0.0, 0.0, kSeedMax, 1.0);
+		f.order = b.add<FILTER_ITEM_SELECT>(n(L"順序"), k, g_count_list);
+		f.blend = b.add<FILTER_ITEM_SELECT>(n(L"合成"), kBlendNormal, g_blend_list);
+		f.opacity = b.track(n(L"不透明度"), 100.0, 0.0, 100.0, 0.1);
+
+		b.hide(color, mode, Op::NOT_EQUAL, kFillColor);
+		b.hide(gradient, mode, Op::NOT_EQUAL, kFillGradient);
+		b.hide(mapping, mode, Op::NOT_EQUAL, kFillGradient);
+	}
+
+	//------------------------------------------------------------------
+	// 全体
+	b.add<FILTER_ITEM_GROUP>(L"全体", false);
+	it.edge_blur = b.track(L"全体::縁のぼかし", 0.0, 0.0, 100.0, 0.1);
+	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
+	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
+	it.char_delay = b.track(L"全体::文字ごとの遅延", 0.0, 0.0, 10.0, 0.01);
+
+	//------------------------------------------------------------------
+	// 品質
+	b.add<FILTER_ITEM_GROUP>(L"品質", false);
+	it.resolution = b.add<FILTER_ITEM_SELECT>(L"品質::計算解像度", kResFull, g_resolution_list);
+	it.antialias = b.add<FILTER_ITEM_CHECK>(L"品質::アンチエイリアス", true);
+	it.preview_input = b.add<FILTER_ITEM_CHECK>(L"品質::元画像を薄く", false);
+
+	//------------------------------------------------------------------
+	// プリセット
+	b.add<FILTER_ITEM_GROUP>(L"プリセット", false);
+	it.preset = b.add<FILTER_ITEM_SELECT>(L"プリセット::種類", 0, g_preset_list);
+	b.add<FILTER_ITEM_BUTTON>(L"適用", &buttons::on_apply_preset);
+
+	st->list = b.finish();
+	return st;
+}
+
+State& state() {
+	static State* st = build();
+	return *st;
+}
+
+} // namespace
+
+const Items& items() { return state().items; }
+
+void** item_list() { return state().list; }
+
+int item_count() { return state().builder.count(); }
+
+} // namespace af2::ui

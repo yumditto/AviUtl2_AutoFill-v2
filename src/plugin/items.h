@@ -1,0 +1,154 @@
+// 設定項目の定義（docs/02_設定項目.md と対応）
+#pragma once
+#include "sdk.h"
+
+namespace af2::ui {
+
+constexpr int kMaxPoints = 5;
+constexpr int kMaxFills = 5;
+constexpr int kGradientColors = 8;
+
+// 選択肢の値
+enum Drive { kDriveSpeed = 0, kDriveProgress = 1 };
+enum Source { kSourcePoints = 0, kSourceNoise = 1, kSourceLayer = 2 };
+enum View { kViewResult = 0, kViewSeeds = 1, kViewSpeedMap = 2, kViewBorders = 3, kViewArrival = 4 };
+enum Channel { kChannelAlpha = 0, kChannelLuma = 1 };
+enum Outline { kOutlineAlpha = 0, kOutlineEdges = 1 };
+enum FillMode { kFillOriginal = 0, kFillColor = 1, kFillGradient = 2 };
+enum GradientMapping { kMapTrail = 0, kMapAge = 1, kMapFit = 2 };
+enum Blend {
+	kBlendNormal = 0, kBlendAdd, kBlendSub, kBlendMul, kBlendScreen, kBlendOverlay,
+	kBlendLighten, kBlendDarken, kBlendDiff, kBlendSilhouette, kBlendStencil
+};
+enum Composite { kCompositeNone = 0, kCompositeInput = 1, kCompositeSpeedMap = 2 };
+enum Resolution { kResHalf = 0, kResFull = 1, kResDouble = 2 };
+
+// 線ブリッジのデータ（FILTER_ITEM_DATA、16KB以下）
+struct BridgeLines {
+	static constexpr int kMaxLines = 64;
+	struct Line {
+		float x0, y0, x1, y1;  // オブジェクト座標
+	};
+	int version = 1;
+	int count = 0;
+	Line lines[kMaxLines] = {};
+};
+
+struct PointItems {
+	FILTER_ITEM_TRACK* x;
+	FILTER_ITEM_TRACK* y;
+	FILTER_ITEM_TRACK* radius;
+	FILTER_ITEM_TRACK* delay;
+};
+
+struct FillItems {
+	FILTER_ITEM_SELECT* mode;
+	FILTER_ITEM_COLOR* color;
+	FILTER_ITEM_COLOR_LIST<kGradientColors>* gradient;
+	FILTER_ITEM_SELECT* mapping;
+	FILTER_ITEM_TRACK* duration;
+	FILTER_ITEM_TRACK* start;
+	FILTER_ITEM_TRACK* end;
+	FILTER_ITEM_TRACK* repeat;
+	FILTER_ITEM_TRACK* grow;
+	FILTER_ITEM_TRACK* blur;
+	FILTER_ITEM_TRACK* displace;
+	FILTER_ITEM_TRACK* displace_size;
+	FILTER_ITEM_TRACK* seed;
+	FILTER_ITEM_SELECT* order;
+	FILTER_ITEM_SELECT* blend;
+	FILTER_ITEM_TRACK* opacity;
+};
+
+struct Items {
+	// 基本
+	FILTER_ITEM_SELECT* drive;
+	FILTER_ITEM_TRACK* speed;
+	FILTER_ITEM_TRACK* progress;
+	FILTER_ITEM_SELECT* source;
+	FILTER_ITEM_SELECT* point_count;
+	PointItems point[kMaxPoints];
+	FILTER_ITEM_TRACK* border_strength;
+	FILTER_ITEM_SELECT* fill_count;
+	FILTER_ITEM_SELECT* view;
+
+	// ノイズ始点
+	FILTER_ITEM_TRACK* noise_duration;
+	FILTER_ITEM_TRACK* noise_complexity;
+	FILTER_ITEM_TRACK* noise_evolution;
+	FILTER_ITEM_TRACK* noise_scale;
+	FILTER_ITEM_TRACK* noise_x;
+	FILTER_ITEM_TRACK* noise_y;
+	FILTER_ITEM_TRACK* noise_contrast;
+	FILTER_ITEM_TRACK* noise_seed;
+
+	// レイヤー始点
+	FILTER_ITEM_TRACK* source_layer;
+	FILTER_ITEM_SELECT* source_channel;
+
+	// 速度マップ
+	FILTER_ITEM_TRACK* map_influence;
+	FILTER_ITEM_CHECK* map_border;
+	FILTER_ITEM_TRACK* map_border_blur;
+	FILTER_ITEM_TRACK* map_border_erode;
+	FILTER_ITEM_CHECK* map_flow;
+	FILTER_ITEM_CHECK* map_turbulence;
+	FILTER_ITEM_TRACK* map_layer;
+	FILTER_ITEM_SELECT* map_channel;
+
+	// 形に沿う流れ
+	FILTER_ITEM_SELECT* flow_outline;
+	FILTER_ITEM_TRACK* flow_threshold;
+	FILTER_ITEM_TRACK* flow_smoothness;
+	FILTER_ITEM_TRACK* flow_lines;
+	FILTER_ITEM_TRACK* flow_line_width;
+	FILTER_ITEM_TRACK* flow_inset;
+	FILTER_ITEM_TRACK* flow_softness;
+	FILTER_ITEM_CHECK* flow_invert;
+
+	// 乱流ノイズ
+	FILTER_ITEM_TRACK* turb_complexity;
+	FILTER_ITEM_TRACK* turb_evolution;
+	FILTER_ITEM_TRACK* turb_scale;
+	FILTER_ITEM_TRACK* turb_brightness;
+	FILTER_ITEM_TRACK* turb_contrast;
+	FILTER_ITEM_TRACK* turb_seed;
+
+	// 境界とブリッジ
+	FILTER_ITEM_TRACK* border_expand;
+	FILTER_ITEM_CHECK* bridge_auto;
+	FILTER_ITEM_TRACK* bridge_max_distance;
+	FILTER_ITEM_CHECK* bridge_lines;
+	FILTER_ITEM_TRACK* bridge_layer;
+	FILTER_ITEM_SELECT* bridge_channel;
+	FILTER_ITEM_TRACK* bridge_thickness;
+	FILTER_ITEM_DATA<BridgeLines>* bridge_data;
+
+	// 塗り1〜5
+	FillItems fill[kMaxFills];
+
+	// 全体
+	FILTER_ITEM_TRACK* edge_blur;
+	FILTER_ITEM_TRACK* exposure;
+	FILTER_ITEM_SELECT* composite;
+	FILTER_ITEM_TRACK* char_delay;
+
+	// 品質
+	FILTER_ITEM_SELECT* resolution;
+	FILTER_ITEM_CHECK* antialias;
+	FILTER_ITEM_CHECK* preview_input;
+
+	// プリセット
+	FILTER_ITEM_SELECT* preset;
+};
+
+// 最初の呼び出しで全項目を作る。以後は同じものを返す
+const Items& items();
+
+// FILTER_PLUGIN_TABLE::items に渡す null 終端のリスト
+void** item_list();
+
+// 項目の数（値を持つ物・グループ・区切り・ボタン・非表示ルールを含む）
+int item_count();
+
+} // namespace af2::ui

@@ -1,0 +1,3 @@
+// CMake が作る（src/plugin/version.h.in から）
+#pragma once
+#define AF2_VERSION_STRING L"@AF2_VERSION@"
