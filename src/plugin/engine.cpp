@@ -94,6 +94,7 @@ struct Settings {
 	double edge_blur = 0.0;
 	int composite = ui::kCompositeNone;
 	bool preview_input = false;
+	double char_delay = 0.0;  // 文字ごとの遅延（秒）
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -186,6 +187,7 @@ Settings read_settings() {
 	s.edge_blur = std::max(ui.edge_blur->value, 0.0);
 	s.composite = ui.composite->value;
 	s.preview_input = ui.preview_input->value;
+	s.char_delay = std::max(ui.char_delay->value, 0.0);
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	return s;
@@ -584,12 +586,15 @@ bool render(FILTER_PROC_VIDEO* v) {
 	double t_now = 0.0, now_sec = 0.0;
 	const double progress_speed = s.speed > 1e-6 ? s.speed : 1.0;
 	std::function<double(double)> sec_of_t;
+	// 文字ごとの遅延：個別オブジェクトの番号 × 遅延 だけ時間を遅らせて t を読む（Tは変わらない）
+	const double delay_sec = v->object->num > 1 ? std::max(v->object->index, 0) * s.char_delay : 0.0;
 	if (s.drive == ui::kDriveSpeed) {
-		t_now = table.t_at_frame(v->object->frame);
-		now_sec = v->object->frame / std::max(table.fps(), 1e-6);
+		const double frame = v->object->frame - delay_sec * table.fps();
+		t_now = table.t_at_frame(frame);
+		now_sec = frame / std::max(table.fps(), 1e-6);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
 	} else {
-		t_now = std::clamp(s.progress, 0.0, 100.0) / 100.0 * c.visible_t_max;
+		t_now = std::clamp(s.progress, 0.0, 100.0) / 100.0 * c.visible_t_max - delay_sec * progress_speed;
 		now_sec = t_now / progress_speed;
 		if (s.progress >= 100.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
 		sec_of_t = [&](double t) { return t / progress_speed; };
