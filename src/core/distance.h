@@ -14,6 +14,12 @@ void distance_to_marked(const Image<uint8_t>& marked, ImageF& out);
 // 各ピクセルから、いちばん近い「印のあるピクセル」の番号（y × 幅 + x）。印が無ければ全部 −1
 void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest);
 
+// 形（A ≧ 0.5）からの符号つき距離と、外のピクセルからいちばん近い形のピクセルへのずれ（塗りの拡大縮小に使う）
+//   dist：外は形までの距離（> 0）、中は −（外までの距離）。形が無ければ全部 kNoShape
+//   dx, dy：外のピクセルから近い形のピクセルへのずれ。中は0
+constexpr float kNoShape = 10000.0f;
+void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image<int16_t>& dy);
+
 // 箱ぼかしを3回（ガウスに近い）。radius は px（小数は丸める）
 void blur(ImageF& img, double radius);
 

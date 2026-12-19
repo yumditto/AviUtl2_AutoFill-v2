@@ -27,6 +27,7 @@
 
 #include "core/arrival.h"
 #include "core/bridge.h"
+#include "core/distance.h"
 #include "core/fill.h"
 #include "core/fmm.h"
 #include "core/half.h"
@@ -502,6 +503,196 @@ int cmd_fill_seq(int argc, char** argv) {
 	return 0;
 }
 
+// 複数の塗りを CPU で描く（render_ps・blur_ps・composite_ps と同じ流れ。ディスプレイスは除く）
+struct CpuFill {
+	int mode = 1;  // 0 = 元画像、1 = 単色、2 = グラデーション
+	af2::Rgba color{ 1, 1, 1, 1 };
+	std::vector<af2::GradientStop> gradient;
+	af2::Mapping mapping = af2::Mapping::Trail;
+	double duration = 1.0, start = 0.0, end = 0.0;
+	int repeat = 1;
+	double grow = 0.0, blur = 0.0;
+	af2::Blend blend = af2::Blend::Normal;
+	float opacity = 1.0f;
+};
+
+struct CpuScene {
+	af2::ImageRgba8 img;
+	af2::ImageF alpha, t, f, sd;
+	af2::Image<int16_t> gx, gy;
+	af2::SpeedTable table;
+	af2::SecTable sec;
+	float t_min = 0, t_vis_max = 0;
+};
+
+bool make_scene(const char* path, double px, double py, double speed, CpuScene& sc) {
+	if (!load_png(path, sc.img)) return false;
+	sc.alpha = alpha_of(sc.img);
+	std::vector<af2::Segment> segs;
+	af2::ImageF reach = sc.alpha, bridge(sc.img.width, sc.img.height, 0.0f);
+	af2::auto_bridges(reach, 0.0, segs);
+	af2::draw_segments(segs, 3.0, bridge);
+	af2::add_bridge(reach, bridge);
+	af2::speed_from_alpha(reach, 1.0, sc.f);
+	af2::Source src{ px + sc.img.width * 0.5, py + sc.img.height * 0.5, 4.0, 0.0 };
+	af2::snap_to_opaque(reach, src.x, src.y);
+	af2::fast_marching(sc.f, { src }, sc.t);
+	sc.t_min = af2::visible_t_min(sc.alpha, sc.t);
+	sc.t_vis_max = af2::visible_t_max(sc.alpha, sc.t);
+	sc.table.build_constant(speed, 30.0, 1.0, 30 * 30);
+	float t_scale = 1.0f;
+	for (float v : sc.t.pixels)
+		if (v != af2::kNever) t_scale = std::max(t_scale, v);
+	af2::build_sec_table([&](double tv) { return sc.table.sec_at_t(tv); }, t_scale, 1024, sc.sec);
+	af2::shape_geometry(sc.alpha, sc.sd, sc.gx, sc.gy);
+	return true;
+}
+
+af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vector<CpuFill>& fills, bool under_input) {
+	const int w = sc.img.width, h = sc.img.height;
+	const float t_now = static_cast<float>(sc.table.t_at_sec(now_sec));
+	auto t_of_sec = [&](double sec) { return sec >= now_sec - 1e-9 ? static_cast<double>(t_now) : sc.table.t_at_sec(sec); };
+	std::vector<af2::Rgba> acc(static_cast<size_t>(w) * h, af2::Rgba{ 0, 0, 0, 0 });
+	for (const auto& fl : fills) {
+		const auto bands = af2::make_bands(now_sec, fl.start, fl.end, fl.repeat, fl.duration, t_of_sec);
+		std::vector<float> lut;
+		af2::build_gradient_lut(fl.gradient, 256, lut);
+		af2::ImageF ch[4] = { af2::ImageF(w, h, 0.0f), af2::ImageF(w, h, 0.0f), af2::ImageF(w, h, 0.0f), af2::ImageF(w, h, 0.0f) };
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = sc.alpha.index(x, y);
+				const float sd = sc.sd.pixels[i];
+				size_t is = i;
+				// シルエット・ステンシルは元画像のアルファを掛けない（render_ps の mask と同じ）
+				const bool mask = fl.blend == af2::Blend::Silhouette || fl.blend == af2::Blend::Stencil;
+				auto a_of = [&](size_t j) { return mask ? (sc.alpha.pixels[j] > 0.0f ? 1.0f : 0.0f) : sc.alpha.pixels[j]; };
+				float al = a_of(i), e = static_cast<float>(fl.grow);
+				if (fl.grow > 0.0 && sd > 0.0) {
+					is = sc.alpha.index(std::clamp(x + sc.gx.pixels[i], 0, w - 1), std::clamp(y + sc.gy.pixels[i], 0, h - 1));
+					al = std::max(al, a_of(is) * std::clamp(static_cast<float>(fl.grow) - sd + 0.5f, 0.0f, 1.0f));
+					e = static_cast<float>(fl.grow) - sd;
+				} else if (fl.grow < 0.0) {
+					al *= std::clamp(-sd + static_cast<float>(fl.grow) + 0.5f, 0.0f, 1.0f);
+				}
+				const float tv = sc.t.pixels[is];
+				if (tv == af2::kNever || al <= 0.0f) continue;
+				const float cov = af2::band_cover(tv, sc.f.pixels[is], e, bands, true, 0.0f);
+				if (cov <= 0.0f) continue;
+				af2::Rgba k = fl.color;
+				const auto& p = sc.img.pixels[is];
+				if (fl.mode == 0) k = af2::Rgba{ p.r / 255.0f, p.g / 255.0f, p.b / 255.0f, 1.0f };
+				else if (fl.mode == 2) {
+					const float u = af2::gradient_u(fl.mapping, static_cast<float>(now_sec), af2::sec_lookup(sc.sec, tv), std::min(t_now, sc.t_vis_max), tv,
+													sc.t_min, static_cast<float>(fl.duration));
+					const size_t j = static_cast<size_t>(std::lround(u * 255.0f)) * 4;
+					k = af2::Rgba{ lut[j], lut[j + 1], lut[j + 2], lut[j + 3] };
+				}
+				const float a = k.a * al * cov;
+				ch[0].pixels[i] = k.r * a;
+				ch[1].pixels[i] = k.g * a;
+				ch[2].pixels[i] = k.b * a;
+				ch[3].pixels[i] = a;
+			}
+		}
+		if (fl.blur > 0.0)
+			for (auto& c : ch) af2::blur(c, fl.blur);
+		for (size_t i = 0; i < acc.size(); i++)
+			acc[i] = af2::blend(acc[i], af2::Rgba{ ch[0].pixels[i], ch[1].pixels[i], ch[2].pixels[i], ch[3].pixels[i] }, fl.blend, fl.opacity);
+	}
+	af2::ImageRgba8 out(w, h);
+	auto c8 = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+	for (size_t i = 0; i < acc.size(); i++) {
+		af2::Rgba o = acc[i];
+		if (under_input) {
+			const auto& p = sc.img.pixels[i];
+			const float a = p.a / 255.0f;
+			o = af2::blend(af2::Rgba{ p.r / 255.0f * a, p.g / 255.0f * a, p.b / 255.0f * a, a }, o, af2::Blend::Normal, 1.0f);
+		}
+		// 暗い灰色の上に重ねる（透明な所が分かるように）
+		const float bg = 0.12f;
+		out.pixels[i] = af2::Rgba8{ c8(o.r + bg * (1 - o.a)), c8(o.g + bg * (1 - o.a)), c8(o.b + bg * (1 - o.a)), 255 };
+	}
+	return out;
+}
+
+// 見本の連番：wave（波）、exit（退場）、grow（拡大縮小とぼかし）、blend（合成モード11種を1枚に並べる）
+int cmd_fill_style(int argc, char** argv) {
+	if (argc < 5) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const std::string kind = argv[4];
+	const double px = arg(5, 0.0), py = arg(6, 0.0), speed = arg(7, 300.0);
+	const int frames = static_cast<int>(arg(8, 5.0));
+	const double seconds = arg(9, 4.0);
+	CpuScene sc;
+	if (!make_scene(argv[2], px, py, speed, sc)) return 1;
+	const af2::Rgba white{ 1, 1, 1, 1 }, cyan{ 0.2f, 0.8f, 1.0f, 1 }, orange{ 1.0f, 0.55f, 0.1f, 1 };
+	std::vector<CpuFill> fills;
+	bool under = false;
+	if (kind == "wave") {
+		CpuFill a;
+		a.color = white;
+		CpuFill b;
+		b.color = cyan;
+		b.end = 25.0;
+		b.repeat = 3;
+		b.duration = 0.8;
+		b.grow = 2.0;
+		fills = { a, b };
+	} else if (kind == "exit") {
+		CpuFill a;
+		a.mode = 0;
+		CpuFill b;
+		b.color = orange;
+		b.start = 0.0;
+		b.end = 40.0;
+		b.duration = 1.0;
+		CpuFill c;
+		c.start = 100.0;
+		c.duration = 1.5;
+		c.blend = af2::Blend::Silhouette;
+		fills = { a, b, c };
+	} else if (kind == "grow") {
+		CpuFill a;
+		a.color = cyan;
+		a.grow = 8.0;
+		a.blur = 12.0;
+		a.opacity = 0.6f;
+		CpuFill b;
+		b.color = white;
+		b.grow = -2.0;
+		fills = { a, b };
+	} else if (kind == "blend") {
+		// 合成モードごとに、塗り1（グラデーション）の上に塗り2（灰色、拡大6px）を重ねる。1枚の画像に縦に並べる
+		const int w = sc.img.width, h = sc.img.height;
+		af2::ImageRgba8 sheet(w, h * 11);
+		for (int m = 0; m <= 10; m++) {
+			CpuFill a;
+			a.mode = 2;
+			a.gradient = { { 0.0f, 1.0f, 0.2f, 0.1f, 1.0f }, { 1.0f, 0.2f, 0.4f, 1.0f, 1.0f } };
+			a.mapping = af2::Mapping::Fit;
+			CpuFill b;
+			b.color = af2::Rgba{ 0.6f, 0.6f, 0.6f, 1.0f };
+			b.end = 50.0;
+			b.duration = 1.0;
+			b.grow = 6.0;
+			b.blend = static_cast<af2::Blend>(m);
+			auto img = render_fills(sc, seconds * 0.6, { a, b }, false);
+			for (int y = 0; y < h; y++)
+				for (int x = 0; x < w; x++) sheet.at(x, y + m * h) = img.at(x, y);
+		}
+		return save_png((std::string(argv[3]) + "_modes.png").c_str(), sheet) ? 0 : 1;
+	} else {
+		return 2;
+	}
+	for (int k = 0; k < frames; k++) {
+		const double now = frames > 1 ? seconds * k / (frames - 1) : seconds;
+		char name[64];
+		std::snprintf(name, sizeof(name), "_f%d.png", k);
+		if (!save_png((std::string(argv[3]) + name).c_str(), render_fills(sc, now, fills, under))) return 1;
+	}
+	return 0;
+}
+
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
@@ -516,7 +707,8 @@ void usage() {
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
 				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
-				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n");
+				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n"
+				 "  af2cli fill-style <in.png> <out_prefix> <wave|exit|grow|blend> [x y speed frames seconds]\n");
 }
 
 } // namespace
@@ -540,6 +732,7 @@ int main(int argc, char** argv) {
 	else if (cmd == "gen-strokes") rc = cmd_gen_strokes(argc, argv);
 	else if (cmd == "arrival-bridge") rc = cmd_arrival_bridge(argc, argv);
 	else if (cmd == "fill-seq") rc = cmd_fill_seq(argc, argv);
+	else if (cmd == "fill-style") rc = cmd_fill_style(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }

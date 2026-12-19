@@ -23,6 +23,7 @@ struct ArrivalCache {
 	float visible_t_min = 0;  // 見えている所の T の最小（グラデーションのフィット）
 	std::vector<uint16_t> map_half;  // 速度マップ（0〜1、half。確認表示用。マップが無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	 // 境界の拡張をした形と橋（0〜1、half。確認表示用）
+	std::vector<uint16_t> geom_half;  // 形の符号つき距離と近い形へのずれ（R, G, B。half × 4）
 	uint64_t last_used = 0;
 };
 

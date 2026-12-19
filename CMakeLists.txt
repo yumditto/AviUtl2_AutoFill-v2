@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.5.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.6.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -94,6 +94,12 @@ if(AF2_BUILD_TESTS)
 	add_test(NAME fill_color COMMAND af2cli fill-seq ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s5_color color -240 -60 300 1 0 4 5)
 	add_test(NAME fill_blur COMMAND af2cli fill-seq ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s5_blur color -240 -60 300 1 30 4 5)
 	set_tests_properties(fill_trail fill_order fill_fit fill_color fill_blur PROPERTIES DEPENDS cli_strokes)
+	# S6：波・退場・拡大縮小とぼかし・合成モードの見本
+	add_test(NAME style_wave COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_wave wave -240 -60 300 5 4)
+	add_test(NAME style_exit COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_exit exit -240 -60 300 6 5)
+	add_test(NAME style_grow COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_grow grow -240 -60 300 4 4)
+	add_test(NAME style_blend COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_blend blend -240 -60 300 1 4)
+	set_tests_properties(style_wave style_exit style_grow style_blend PROPERTIES DEPENDS cli_strokes)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check
@@ -118,6 +124,9 @@ if(AF2_BUILD_PLUGIN)
 		pad_ps
 		diag_probe_ps
 		render_ps
+		blur_ps
+		composite_ps
+		final_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})

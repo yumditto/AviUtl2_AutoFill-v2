@@ -164,6 +164,39 @@ void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest) {
 	}
 }
 
+void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image<int16_t>& dy) {
+	const int w = alpha.width, h = alpha.height;
+	Image<uint8_t> mask(w, h, 0);
+	bool any = false;
+	for (size_t i = 0; i < alpha.pixels.size(); i++) {
+		mask.pixels[i] = alpha.pixels[i] >= 0.5f ? 1 : 0;
+		any = any || mask.pixels[i];
+	}
+	dist = ImageF(w, h, kNoShape);
+	dx = Image<int16_t>(w, h, 0);
+	dy = Image<int16_t>(w, h, 0);
+	if (!any) return;
+	Image<int32_t> nearest;
+	nearest_marked(mask, nearest);
+	ImageF inside;
+	distance_to_outside(mask, inside);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const size_t i = mask.index(x, y);
+			if (mask.pixels[i]) {
+				dist.pixels[i] = -inside.pixels[i];
+				continue;
+			}
+			const int32_t k = nearest.pixels[i];
+			const int nx = k % w, ny = k / w;
+			const int ox = std::clamp(nx - x, -32767, 32767), oy = std::clamp(ny - y, -32767, 32767);
+			dist.pixels[i] = std::sqrt(static_cast<float>(ox) * ox + static_cast<float>(oy) * oy);
+			dx.pixels[i] = static_cast<int16_t>(ox);
+			dy.pixels[i] = static_cast<int16_t>(oy);
+		}
+	}
+}
+
 void blur(ImageF& img, double radius) {
 	// 箱の半径 r を3回かけると、標準偏差はおよそ r。「ぼかし」の px をその2倍くらいの広がりと見なす
 	const int r = static_cast<int>(std::lround(radius * 0.5));

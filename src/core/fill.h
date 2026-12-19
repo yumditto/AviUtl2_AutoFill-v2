@@ -36,6 +36,27 @@ float gradient_u(Mapping mapping, float now_sec, float sec_t, float t_now, float
 // 先端の被覆率。edge_blur（px）> 0 ならその幅でぼかす。アンチエイリアスがオフで edge_blur = 0 なら硬い縁
 float front_cover(float t_now, float t, float f, bool antialias, float edge_blur);
 
+// 塗りの帯（S6）。帯 k は「塗られてからの秒」が 開始 〜 終了 の所。t で持つ
+//   t_start：帯の先端（今 − 開始秒 − k × 持続時間 の t）。t_end：帯の後ろ（終了なしなら −無限）
+struct Band {
+	float t_start, t_end;
+};
+constexpr int kMaxBands = 50;
+// start・end は持続時間に対する %（end = 0 は「なし」）。repeat 回、持続時間ずつ遅らせて繰り返す
+std::vector<Band> make_bands(double now_sec, double start_pct, double end_pct, int repeat, double duration,
+							 const std::function<double(double)>& t_of_sec);
+
+// 帯の被覆率（帯の和）。grow（px）> 0 で帯を太らせ、< 0 で細らせる
+float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur);
+
+// 合成モード（ui::Blend と同じ番号）。色は乗算済み（r,g,b ≦ a）
+enum class Blend { Normal = 0, Add, Sub, Mul, Screen, Overlay, Lighten, Darken, Diff, Silhouette, Stencil };
+struct Rgba {
+	float r, g, b, a;
+};
+// acc の上に layer を重ねる。opacity は 0〜1
+Rgba blend(const Rgba& acc, const Rgba& layer, Blend mode, float opacity);
+
 // 表の値（0〜1 に直した物）を2つの16bit浮動小数に分ける（T と同じ hi/lo。src/core/half.h）
 void split_half(float u, uint16_t& hi, uint16_t& lo);
 

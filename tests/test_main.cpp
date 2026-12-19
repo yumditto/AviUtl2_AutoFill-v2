@@ -597,6 +597,70 @@ TEST(gradient_mapping_and_cover) {
 	CHECK(std::abs(af2::front_cover(10.0f, 5.0f, 1.0f, true, 20.0f) - 0.75f) < 1e-6f);  // 縁のぼかし20pxで5px内側
 }
 
+TEST(bands_start_end_repeat) {
+	// t = 秒 × 100
+	auto t_of = [](double sec) { return sec * 100.0; };
+	// 開始0・終了なし：今までに塗られた所全部
+	auto b = af2::make_bands(2.0, 0.0, 0.0, 1, 1.0, t_of);
+	CHECK(b.size() == 1 && std::abs(b[0].t_start - 200.0f) < 1e-3f && b[0].t_end < -1e29f);
+	CHECK(af2::band_cover(100.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);
+	CHECK(af2::band_cover(250.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);
+	// 開始50%・終了100%・持続時間1秒：塗られて0.5〜1秒の所（t = 100〜150）
+	b = af2::make_bands(2.0, 50.0, 100.0, 1, 1.0, t_of);
+	CHECK(af2::band_cover(120.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);
+	CHECK(af2::band_cover(160.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);
+	CHECK(af2::band_cover(90.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);
+	// 拡大10px：帯の両側が10px広がる
+	CHECK(af2::band_cover(158.0f, 1.0f, 10.0f, b, false, 0.0f) == 1.0f);
+	CHECK(af2::band_cover(92.0f, 1.0f, 10.0f, b, false, 0.0f) == 1.0f);
+	CHECK(af2::band_cover(120.0f, 1.0f, -30.0f, b, false, 0.0f) == 0.0f);	// 縮小で幅50pxの帯が消える
+	// 繰り返し3：1秒ずつ遅れた帯がもう2本
+	b = af2::make_bands(3.0, 0.0, 30.0, 3, 1.0, t_of);
+	CHECK(b.size() == 3);
+	CHECK(af2::band_cover(285.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);  // 1本目（270〜300）
+	CHECK(af2::band_cover(185.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);  // 2本目（170〜200）
+	CHECK(af2::band_cover(150.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);  // 帯の間
+}
+
+TEST(blend_modes) {
+	using af2::Blend;
+	const af2::Rgba red{ 1, 0, 0, 1 }, half_blue{ 0, 0, 0.5f, 0.5f }, gray{ 0.5f, 0.5f, 0.5f, 1 }, none{ 0, 0, 0, 0 };
+	auto near = [](const af2::Rgba& a, const af2::Rgba& b) {
+		return std::abs(a.r - b.r) < 1e-5f && std::abs(a.g - b.g) < 1e-5f && std::abs(a.b - b.b) < 1e-5f && std::abs(a.a - b.a) < 1e-5f;
+	};
+	CHECK(near(af2::blend(red, half_blue, Blend::Normal, 1), af2::Rgba{ 0.5f, 0, 0.5f, 1 }));
+	CHECK(near(af2::blend(none, red, Blend::Normal, 0.5f), af2::Rgba{ 0.5f, 0, 0, 0.5f }));
+	CHECK(near(af2::blend(gray, gray, Blend::Mul, 1), af2::Rgba{ 0.25f, 0.25f, 0.25f, 1 }));
+	CHECK(near(af2::blend(gray, gray, Blend::Add, 1), af2::Rgba{ 1, 1, 1, 1 }));
+	CHECK(near(af2::blend(gray, gray, Blend::Screen, 1), af2::Rgba{ 0.75f, 0.75f, 0.75f, 1 }));
+	CHECK(near(af2::blend(red, gray, Blend::Diff, 1), af2::Rgba{ 0.5f, 0.5f, 0.5f, 1 }));
+	CHECK(near(af2::blend(red, gray, Blend::Sub, 1), af2::Rgba{ 0.5f, 0, 0, 1 }));
+	// 下が透明なら上がそのまま
+	CHECK(near(af2::blend(none, gray, Blend::Mul, 1), gray));
+	// シルエット：上の形で抜く。ステンシル：上の形の中だけ残す
+	CHECK(near(af2::blend(red, half_blue, Blend::Silhouette, 1), af2::Rgba{ 0.5f, 0, 0, 0.5f }));
+	CHECK(near(af2::blend(red, half_blue, Blend::Stencil, 1), af2::Rgba{ 0.5f, 0, 0, 0.5f }));
+	CHECK(near(af2::blend(red, none, Blend::Stencil, 1), none));
+	CHECK(near(af2::blend(red, none, Blend::Stencil, 0), red));
+}
+
+TEST(shape_geometry_signed_distance) {
+	af2::ImageF a(30, 30, 0.0f);
+	for (int y = 10; y < 20; y++)
+		for (int x = 10; x < 20; x++) a.at(x, y) = 1.0f;
+	af2::ImageF d;
+	af2::Image<int16_t> dx, dy;
+	af2::shape_geometry(a, d, dx, dy);
+	CHECK(std::abs(d.at(5, 15) - 5.0f) < 1e-5f && dx.at(5, 15) == 5 && dy.at(5, 15) == 0);
+	CHECK(std::abs(d.at(10, 15) + 1.0f) < 1e-5f);	// 縁の中
+	CHECK(std::abs(d.at(14, 15) + 5.0f) < 1e-5f);
+	CHECK(dx.at(14, 15) == 0 && dy.at(14, 15) == 0);
+	CHECK(std::abs(d.at(25, 25) - std::sqrt(72.0f)) < 1e-4f && dx.at(25, 25) == -6 && dy.at(25, 25) == -6);
+	af2::ImageF e(5, 5, 0.0f);
+	af2::shape_geometry(e, d, dx, dy);
+	CHECK(d.at(2, 2) == af2::kNoShape);
+}
+
 int main() {
 	for (auto& t : registry()) {
 		int before = g_failures;
