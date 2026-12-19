@@ -7,7 +7,7 @@ cbuffer Params : register(b0) {
 	float t_now;	  // 今の t
 	float t_scale;	  // T = (hi + lo/2048) × t_scale
 	float t_vis_max;  // 見えている所の T の最大（色の帯に使う）
-	int view;		  // 0 = 結果、1 = 到達時間、2 = 始点、3 = 速度マップ（B に速度マップが入る）
+	int view;		  // 0 = 結果、1 = 到達時間、2 = 始点、3 = 速度マップ（B に速度マップが入る）、4 = 境界とブリッジ（R = 形、G = 橋）
 	int antialias;	  // 1 = 先端をなめらかにする
 	int3 unused;
 };
@@ -24,6 +24,15 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	int3 p = int3(int2(pos.xy), 0);
 	float4 c = src.Load(p);
 	float4 a = arrival.Load(p);
+	if (view == 4) {
+		// 境界とブリッジ：形（境界の拡張のあと）を白、橋を水色。元画像が透明な所にも出す
+		float s = saturate(a.r);
+		float b = saturate(a.g - s);
+		float3 col = float3(s, s, s) + b * float3(0.2, 0.8, 1.0);
+		float alpha = saturate(s + b);
+		return float4(col, alpha);
+	}
+
 	bool never = a.r > 2.0;
 	float T = (a.r + a.g / 2048.0) * t_scale;
 	float F = a.b;

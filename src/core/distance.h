@@ -11,6 +11,9 @@ void distance_to_outside(const Image<uint8_t>& inside, ImageF& out);
 // 各ピクセルから、いちばん近い「印のあるピクセル」までの距離（印のピクセルは0）。印が無ければ全部0
 void distance_to_marked(const Image<uint8_t>& marked, ImageF& out);
 
+// 各ピクセルから、いちばん近い「印のあるピクセル」の番号（y × 幅 + x）。印が無ければ全部 −1
+void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest);
+
 // 箱ぼかしを3回（ガウスに近い）。radius は px（小数は丸める）
 void blur(ImageF& img, double radius);
 

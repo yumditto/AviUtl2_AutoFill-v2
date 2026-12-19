@@ -1,0 +1,193 @@
+#include "core/bridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <unordered_map>
+
+#include "core/distance.h"
+
+namespace af2 {
+
+namespace {
+
+Image<uint8_t> shape_mask(const ImageF& alpha) {
+	Image<uint8_t> m(alpha.width, alpha.height, 0);
+	for (size_t i = 0; i < alpha.pixels.size(); i++) m.pixels[i] = alpha.pixels[i] >= 0.5f ? 1 : 0;
+	return m;
+}
+
+// 8近傍でつながった形に番号をつける（形でない所は −1）。戻り値は形の数
+int label_components(const Image<uint8_t>& mask, std::vector<int32_t>& label) {
+	const int w = mask.width, h = mask.height;
+	label.assign(mask.pixels.size(), -1);
+	int count = 0;
+	std::vector<int32_t> stack;
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const size_t i = mask.index(x, y);
+			if (!mask.pixels[i] || label[i] >= 0) continue;
+			label[i] = count;
+			stack.push_back(static_cast<int32_t>(i));
+			while (!stack.empty()) {
+				const int32_t p = stack.back();
+				stack.pop_back();
+				const int px = p % w, py = p / w;
+				for (int dy = -1; dy <= 1; dy++) {
+					for (int dx = -1; dx <= 1; dx++) {
+						const int qx = px + dx, qy = py + dy;
+						if (!mask.inside(qx, qy)) continue;
+						const size_t q = mask.index(qx, qy);
+						if (mask.pixels[q] && label[q] < 0) {
+							label[q] = count;
+							stack.push_back(static_cast<int32_t>(q));
+						}
+					}
+				}
+			}
+			count++;
+		}
+	}
+	return count;
+}
+
+struct UnionFind {
+	std::vector<int> parent;
+	explicit UnionFind(int n) : parent(static_cast<size_t>(n)) { std::iota(parent.begin(), parent.end(), 0); }
+	int find(int a) {
+		while (parent[static_cast<size_t>(a)] != a) {
+			parent[static_cast<size_t>(a)] = parent[static_cast<size_t>(parent[static_cast<size_t>(a)])];
+			a = parent[static_cast<size_t>(a)];
+		}
+		return a;
+	}
+	bool unite(int a, int b) {
+		a = find(a);
+		b = find(b);
+		if (a == b) return false;
+		parent[static_cast<size_t>(b)] = a;
+		return true;
+	}
+};
+
+} // namespace
+
+void expand_border(ImageF& alpha, double px) {
+	if (alpha.empty() || std::abs(px) < 1e-6) return;
+	const Image<uint8_t> mask = shape_mask(alpha);
+	ImageF d;
+	if (px > 0) {
+		// 形からの距離が px 以内を足す（1px で隣が埋まる）
+		distance_to_marked(mask, d);
+		bool any = false;
+		for (uint8_t v : mask.pixels) any = any || v;
+		if (!any) return;
+		for (size_t i = 0; i < alpha.pixels.size(); i++)
+			alpha.pixels[i] = std::max(alpha.pixels[i], std::clamp(static_cast<float>(px + 1.0 - d.pixels[i]), 0.0f, 1.0f));
+	} else {
+		// 外からの距離が |px| 以内を削る
+		distance_to_outside(mask, d);
+		const float e = static_cast<float>(-px);
+		for (size_t i = 0; i < alpha.pixels.size(); i++)
+			alpha.pixels[i] = std::min(alpha.pixels[i], std::clamp(d.pixels[i] - e, 0.0f, 1.0f));
+	}
+}
+
+AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out) {
+	AutoBridgeStats st;
+	out.clear();
+	const int w = alpha.width, h = alpha.height;
+	if (w <= 0 || h <= 0) return st;
+	const Image<uint8_t> mask = shape_mask(alpha);
+	std::vector<int32_t> label;
+	st.components = label_components(mask, label);
+	if (st.components <= 1) return st;
+
+	// どの形に近いか（ボロノイ）。隣り合うピクセルの近い形が違えば、その2点を隙間の候補にする
+	Image<int32_t> nearest;
+	nearest_marked(mask, nearest);
+	struct Gap {
+		double length;
+		int a, b;
+		int32_t pa, pb;
+	};
+	std::unordered_map<uint64_t, Gap> best;
+	auto consider = [&](int32_t na, int32_t nb) {
+		if (na < 0 || nb < 0) return;
+		int a = label[static_cast<size_t>(na)], b = label[static_cast<size_t>(nb)];
+		if (a == b) return;
+		if (a > b) {
+			std::swap(a, b);
+			std::swap(na, nb);
+		}
+		const double dx = (na % w) - (nb % w), dy = (na / w) - (nb / w);
+		const double len = std::sqrt(dx * dx + dy * dy);
+		const uint64_t key = (static_cast<uint64_t>(a) << 32) | static_cast<uint32_t>(b);
+		auto it = best.find(key);
+		if (it == best.end() || len < it->second.length) best[key] = Gap{ len, a, b, na, nb };
+	};
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const int32_t n0 = nearest.at(x, y);
+			if (x + 1 < w) consider(n0, nearest.at(x + 1, y));
+			if (y + 1 < h) consider(n0, nearest.at(x, y + 1));
+		}
+	}
+	std::vector<Gap> gaps;
+	gaps.reserve(best.size());
+	for (const auto& kv : best) gaps.push_back(kv.second);
+	std::sort(gaps.begin(), gaps.end(), [](const Gap& l, const Gap& r) {
+		if (l.length != r.length) return l.length < r.length;
+		if (l.a != r.a) return l.a < r.a;
+		return l.b < r.b;
+	});
+	UnionFind uf(st.components);
+	for (const auto& g : gaps) {
+		if (max_distance > 0.0 && g.length > max_distance) break;
+		if (!uf.unite(g.a, g.b)) continue;
+		out.push_back(Segment{ (g.pa % w) + 0.5, (g.pa / w) + 0.5, (g.pb % w) + 0.5, (g.pb / w) + 0.5 });
+	}
+	st.bridges = static_cast<int>(out.size());
+	return st;
+}
+
+void draw_segments(const std::vector<Segment>& segments, double thickness, ImageF& bridge) {
+	const double r = std::max(thickness, 0.0) * 0.5;
+	for (const auto& s : segments) {
+		const int x0 = std::max(0, static_cast<int>(std::floor(std::min(s.x0, s.x1) - r - 1)));
+		const int x1 = std::min(bridge.width - 1, static_cast<int>(std::ceil(std::max(s.x0, s.x1) + r + 1)));
+		const int y0 = std::max(0, static_cast<int>(std::floor(std::min(s.y0, s.y1) - r - 1)));
+		const int y1 = std::min(bridge.height - 1, static_cast<int>(std::ceil(std::max(s.y0, s.y1) + r + 1)));
+		const double vx = s.x1 - s.x0, vy = s.y1 - s.y0;
+		const double len2 = vx * vx + vy * vy;
+		for (int y = y0; y <= y1; y++) {
+			for (int x = x0; x <= x1; x++) {
+				const double px = x + 0.5 - s.x0, py = y + 0.5 - s.y0;
+				const double t = len2 > 0 ? std::clamp((px * vx + py * vy) / len2, 0.0, 1.0) : 0.0;
+				const double dx = px - t * vx, dy = py - t * vy;
+				const double d = std::sqrt(dx * dx + dy * dy);
+				const float v = static_cast<float>(std::clamp(r + 0.5 - d, 0.0, 1.0));
+				float& o = bridge.at(x, y);
+				o = std::max(o, v);
+			}
+		}
+	}
+}
+
+void place_centered(int width, int height, const ImageF& value, ImageF& out) {
+	// 速度マップのレイヤー（layer_map）と同じ置き方
+	out = ImageF(width, height, 0.0f);
+	const int dx = value.width / 2 - width / 2;
+	const int dy = value.height / 2 - height / 2;
+	for (int j = 0; j < height; j++)
+		for (int i = 0; i < width; i++)
+			if (value.inside(i + dx, j + dy)) out.at(i, j) = std::clamp(value.at(i + dx, j + dy), 0.0f, 1.0f);
+}
+
+void add_bridge(ImageF& alpha, const ImageF& bridge) {
+	if (bridge.empty()) return;
+	for (size_t i = 0; i < alpha.pixels.size() && i < bridge.pixels.size(); i++) alpha.pixels[i] = std::max(alpha.pixels[i], bridge.pixels[i]);
+}
+
+} // namespace af2

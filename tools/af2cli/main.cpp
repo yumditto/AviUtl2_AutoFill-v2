@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "core/arrival.h"
+#include "core/bridge.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
@@ -357,6 +358,73 @@ int cmd_arrival_map(int argc, char** argv) {
 	return write_outputs(img, alpha, t, f, nullptr, argv[3], table, seconds, true) ? 0 : 1;
 }
 
+// 離れた筆画でできた文字のような図形（自作。3文字ぶん、筆画どうしは数px〜数十px離れている）
+int cmd_gen_strokes(int argc, char** argv) {
+	if (argc < 3) return 2;
+	const int w = 600, h = 220;
+	std::vector<af2::Segment> segs = {
+		// 1文字目：縦の2画（左は少し曲げる）
+		{ 60, 50, 55, 120 }, { 55, 120, 75, 165 }, { 135, 60, 150, 140 },
+		// 2文字目：点3つと横長の画
+		{ 255, 40, 265, 55 }, { 215, 90, 230, 100 }, { 300, 90, 315, 100 }, { 220, 140, 310, 160 },
+		// 3文字目：横画と縦画（離れている）と点
+		{ 390, 60, 520, 55 }, { 450, 85, 445, 175 }, { 500, 110, 520, 130 } };
+	af2::ImageF a(w, h, 0.0f);
+	af2::draw_segments(segs, 14.0, a);
+	af2::ImageRgba8 img(w, h);
+	for (size_t i = 0; i < a.pixels.size(); i++)
+		img.pixels[i] = af2::Rgba8{ 240, 240, 240, static_cast<uint8_t>(std::lround(a.pixels[i] * 255.0f)) };
+	return save_png(argv[2], img) ? 0 : 1;
+}
+
+// 境界の拡張・自動ブリッジ・線ブリッジを入れて、始点1つから解く
+int cmd_arrival_bridge(int argc, char** argv) {
+	if (argc < 4) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const double expand = arg(4, 0.0), max_distance = arg(5, 0.0), thickness = arg(6, 3.0), border = arg(7, 100.0) / 100.0;
+	const double px = arg(8, 0.0), py = arg(9, 0.0), speed = arg(10, 200.0), fps = arg(11, 30.0);
+	const int seconds = static_cast<int>(arg(12, 3.0));
+	const bool use_auto = argc <= 13 || std::atoi(argv[13]) != 0;
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::ImageF alpha = alpha_of(img), f, t;
+	af2::ImageF a = alpha;
+	af2::expand_border(a, expand);
+	af2::ImageF bridge(img.width, img.height, 0.0f);
+	af2::AutoBridgeStats st{};
+	if (use_auto) {
+		std::vector<af2::Segment> segs;
+		st = af2::auto_bridges(a, max_distance, segs);
+		af2::draw_segments(segs, thickness, bridge);
+	}
+	// 境界とブリッジの確認表示と同じ見た目：形＝白、橋＝水色
+	af2::ImageRgba8 view(img.width, img.height);
+	for (size_t i = 0; i < a.pixels.size(); i++) {
+		const float s = a.pixels[i], b = std::max(bridge.pixels[i] - s, 0.0f);
+		const float r = s + b * 0.2f, g = s + b * 0.8f, bl = s + b;
+		auto c = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+		view.pixels[i] = af2::Rgba8{ c(r), c(g), c(bl), 255 };
+	}
+	if (!save_png((std::string(argv[3]) + "_bridge.png").c_str(), view)) return 1;
+	af2::add_bridge(a, bridge);
+	af2::speed_from_alpha(a, border, f);
+	af2::Source s{ px + img.width * 0.5, py + img.height * 0.5, 4.0, 0.0 };
+	af2::snap_to_opaque(a, s.x, s.y);
+	auto fs = af2::fast_marching(f, { s }, t);
+	int visible = 0, reached = 0;
+	for (size_t i = 0; i < alpha.pixels.size(); i++) {
+		if (alpha.pixels[i] < 0.5f) continue;
+		visible++;
+		if (t.pixels[i] != af2::kNever) reached++;
+	}
+	std::printf("%dx%d 拡張 %.1f 形 %d 橋 %d 届いた %d px（見えている所 %d / %d）Tの最大 %.1f\n", img.width, img.height, expand, st.components,
+				st.bridges, fs.known, reached, visible, fs.t_max);
+	af2::SpeedTable table;
+	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
+	if (!write_outputs(img, alpha, t, f, nullptr, argv[3], table, seconds, true)) return 1;
+	return reached == visible || !use_auto ? 0 : 3;
+}
+
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
@@ -368,7 +436,9 @@ void usage() {
 				 "  af2cli arrival <in.png> <out_prefix> [x y radius border speed fps seconds aa]\n"
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
-				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n");
+				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
+				 "  af2cli gen-strokes <out.png>\n"
+				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n");
 }
 
 } // namespace
@@ -389,6 +459,8 @@ int main(int argc, char** argv) {
 	else if (cmd == "arrival-points") rc = cmd_arrival_points(argc, argv);
 	else if (cmd == "arrival-noise") rc = cmd_arrival_noise(argc, argv);
 	else if (cmd == "arrival-map") rc = cmd_arrival_map(argc, argv);
+	else if (cmd == "gen-strokes") rc = cmd_gen_strokes(argc, argv);
+	else if (cmd == "arrival-bridge") rc = cmd_arrival_bridge(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }

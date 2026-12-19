@@ -70,6 +70,26 @@ void on_drag_point(ANCHOR_SECTION* anchor) {
 	anchor->set_filter_item_track_value(ty, index, anchor->y);
 }
 
+constexpr int kLineAnchorBase = 100;  // 線ブリッジの端のアンカー番号（100 + 線の番号×2 + 端）
+
+// 線ブリッジの端をドラッグ：汎用データの value を直接書き換える（アンカーのコールバック内では書き換えてよいとSDKにある。Undoは未確認）
+void on_drag_line(ANCHOR_SECTION* anchor) {
+	auto* data = ui::items().bridge_data;
+	if (!data || !data->value || data->size < static_cast<int>(sizeof(ui::BridgeLines))) return;
+	auto& lines = *data->value;
+	const int k = anchor->index - kLineAnchorBase;
+	const int line = k / 2;
+	if (k < 0 || line >= std::clamp(lines.count, 0, ui::BridgeLines::kMaxLines)) return;
+	auto& l = lines.lines[line];
+	if (k % 2 == 0) {
+		l.x0 = anchor->x;
+		l.y0 = anchor->y;
+	} else {
+		l.x1 = anchor->x;
+		l.y1 = anchor->y;
+	}
+}
+
 // 半径の円（32角形）
 void draw_circle(ANCHOR_HANDLE* a, float cx, float cy, float r) {
 	if (!a->set_anchor_line || !(r > 0.5f)) return;
@@ -98,6 +118,17 @@ void set_point_anchors(FILTER_PROC_VIDEO* video) {
 	} else if (ui.source->value == ui::kSourceNoise) {
 		a->set_anchor_move_point(kNoiseAnchor, static_cast<float>(ui.noise_x->value), static_cast<float>(ui.noise_y->value), 0.0f, 0,
 								 &on_drag_point);
+	}
+	// 線ブリッジ（「ブリッジ::線」がオンのとき）
+	const auto* data = ui.bridge_data;
+	if (ui.bridge_lines->value && data && data->value && data->size >= static_cast<int>(sizeof(ui::BridgeLines))) {
+		const int n = std::clamp(data->value->count, 0, ui::BridgeLines::kMaxLines);
+		for (int i = 0; i < n; i++) {
+			const auto& l = data->value->lines[i];
+			a->set_anchor_move_point(kLineAnchorBase + i * 2, l.x0, l.y0, 0.0f, 0, &on_drag_line);
+			a->set_anchor_move_point(kLineAnchorBase + i * 2 + 1, l.x1, l.y1, 0.0f, 0, &on_drag_line);
+			if (a->set_anchor_line) a->set_anchor_line(l.x0, l.y0, 0.0f, l.x1, l.y1, 0.0f, 0);
+		}
 	}
 }
 
