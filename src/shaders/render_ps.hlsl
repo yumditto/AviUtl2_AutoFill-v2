@@ -3,8 +3,10 @@
 // t1 = T と F（R = hi、G = lo × 2048、B = F、A = 1 + 始点の強さ。src/core/half.h）
 //      確認表示の速度マップ・境界とブリッジでは中身を入れ替えて送る（engine.cpp）
 // t2 = 表（幅 table_n）。1行目 = 塗られた秒（R = hi、G = lo × 2048、× sec_scale）、2〜6行目 = 塗り1〜5のグラデーション
-// t3 = 形（R = 符号つき距離、G・B = 外のピクセルから近い形のピクセルへのずれ。src/core/distance.h の shape_geometry）
-// 出力 = この塗りだけの絵（乗算済み）
+// t3 = 形（R = 符号つき距離、G・B = 外のピクセルから近い形のピクセルへのずれ。src/core/distance.h の shape_geometry。
+//      A = 形の外の「延ばしたT」− 近い形のピクセルの T。src/core/arrival.h の extend_outside）
+// 出力 = この塗りだけの絵（乗算済み）。形の中は元画像のアルファを掛けずに不透明で描き、最後に final_ps で掛ける
+//        （塗りを重ねたとき、縁に下の塗りの色がにじまないように）
 Texture2D<float4> src : register(t0);
 Texture2D<float4> arrival : register(t1);
 Texture2D<float4> table : register(t2);
@@ -32,7 +34,7 @@ cbuffer Params : register(b0) {
 	float displace;	  // ディスプレイス（px）
 	float displace_size;  // ディスプレイスの模様の大きさ（px）
 	uint seed;		  // ディスプレイスのシード
-	int mask;		  // 1 = シルエット・ステンシル用（元画像のアルファを掛けない。下の塗りはもうアルファで切られているため）
+	int keep_shape;	  // 1 = 形を保つ（拡大・ディスプレイスで形の外に出さない）
 	int3 unused;
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
@@ -152,7 +154,7 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		return float4(float3(m, m, m) * c.a, c.a);
 	}
 
-	// 塗り：ディスプレイスで読む位置をずらす
+	// 塗り：ディスプレイスで読む位置をずらす（形を保つときは、形の外を読むならずらさない）
 	uint uw, uh;
 	src.GetDimensions(uw, uh);
 	int w = int(uw), h = int(uh);
@@ -160,29 +162,30 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	if (displace > 0.0) {
 		float2 x = (pos.xy - float2(float(w), float(h)) * 0.5) / max(displace_size, 1.0);
 		float2 off = float2(noise2(x, seed), noise2(x + 53.0, seed + 7u)) * displace;
-		q = clamp(int2(round(pos.xy - 0.5 + off)), int2(0, 0), int2(w - 1, h - 1));
+		int2 qd = clamp(int2(round(pos.xy - 0.5 + off)), int2(0, 0), int2(w - 1, h - 1));
+		if (keep_shape == 0 || src.Load(int3(qd, 0)).a > 0.0) q = qd;
 	}
-	// 形の外（A < 0.5）は、拡大するときだけ近い形のピクセルの T と色を使う
 	float4 g = geom.Load(int3(q, 0));
 	float sd = g.r;
-	float own_a = src.Load(int3(q, 0)).a;
-	if (mask != 0) own_a = own_a > 0.0 ? 1.0 : 0.0;
-	int2 qs = q;
-	float al = own_a;
-	float e = grow;	 // 帯を太らせる量
-	if (grow > 0.0 && sd > 0.0) {
-		qs = clamp(q + int2(round(g.gb)), int2(0, 0), int2(w - 1, h - 1));
-		float near_a = mask != 0 ? 1.0 : src.Load(int3(qs, 0)).a;
-		al = max(own_a, near_a * saturate(grow - sd + 0.5));
-		e = grow - sd;
-	} else if (grow < 0.0) {
-		al = own_a * saturate(-sd + grow + 0.5);	// 縁から削る
-	}
-	float4 cs = src.Load(int3(qs, 0));
-	float4 as = arrival.Load(int3(qs, 0));
-	if (as.r > 2.0 || al <= 0.0) return float4(0, 0, 0, 0);
+	float al = src.Load(int3(q, 0)).a > 0.0 ? 1.0 : 0.0;	 // 形の中は不透明（アルファは最後に掛ける）
+	float4 cs = src.Load(int3(q, 0));
+	float4 as = arrival.Load(int3(q, 0));
 	float T = (as.r + as.g / 2048.0) * t_scale;
 	float F = as.b;
-	float cover = band_cover(T, F, e);
+	bool never = as.r > 2.0;
+	if (grow > 0.0 && sd > 0.0 && keep_shape == 0) {
+		// 拡大：形の外は、近い形のピクセルの T を距離で延ばした値（速さ1）を使う。色は近い形のピクセルから
+		int2 qs = clamp(q + int2(round(g.gb)), int2(0, 0), int2(w - 1, h - 1));
+		float4 an = arrival.Load(int3(qs, 0));
+		cs = src.Load(int3(qs, 0));
+		never = an.r > 2.0;
+		T = (an.r + an.g / 2048.0) * t_scale + g.a;
+		F = 1.0;
+		al = saturate(grow - sd + 0.5);
+	} else if (grow < 0.0) {
+		al *= saturate(-sd + grow + 0.5);	 // 縁から削る
+	}
+	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
+	float cover = band_cover(T, F, grow);
 	return fill_color(cs, T, al) * cover;
 }

@@ -99,7 +99,10 @@ if(AF2_BUILD_TESTS)
 	add_test(NAME style_exit COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_exit exit -240 -60 300 6 5)
 	add_test(NAME style_grow COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_grow grow -240 -60 300 4 4)
 	add_test(NAME style_blend COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_blend blend -240 -60 300 1 4)
-	set_tests_properties(style_wave style_exit style_grow style_blend PROPERTIES DEPENDS cli_strokes)
+	add_test(NAME style_layers COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_layers layers -240 -60 300 1 4)
+	add_test(NAME style_growgrad COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_growgrad growgrad -240 -60 300 4 4)
+	add_test(NAME style_keep COMMAND af2cli fill-style ${CMAKE_BINARY_DIR}/s4_strokes.png ${CMAKE_BINARY_DIR}/s6_keep keep -240 -60 300 4 4)
+	set_tests_properties(style_wave style_exit style_grow style_blend style_layers style_growgrad style_keep PROPERTIES DEPENDS cli_strokes)
 
 	# 設定項目の定義の検査（Windows 以外では windows.h の代わりを使う）
 	add_executable(af2_items_check

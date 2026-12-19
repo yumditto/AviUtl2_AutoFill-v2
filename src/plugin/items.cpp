@@ -311,6 +311,7 @@ State* build() {
 		f.displace = b.track(n(L"ディスプレイス"), 0.0, 0.0, 500.0, 0.1);
 		f.displace_size = b.track(n(L"大きさ"), 50.0, 1.0, 2000.0, 0.1);
 		f.seed = b.track(n(L"シード"), 0.0, 0.0, kSeedMax, 1.0);
+		f.keep_shape = b.add<FILTER_ITEM_CHECK>(n(L"形を保つ"), false);
 		f.order = b.add<FILTER_ITEM_SELECT>(n(L"順序"), k, g_count_list);
 		f.blend = b.add<FILTER_ITEM_SELECT>(n(L"合成"), kBlendNormal, g_blend_list);
 		f.opacity = b.track(n(L"不透明度"), 100.0, 0.0, 100.0, 0.1);

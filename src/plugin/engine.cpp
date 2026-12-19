@@ -54,6 +54,7 @@ struct FillSetting {
 	int repeat = 1;
 	double grow = 0.0, blur = 0.0, displace = 0.0, displace_size = 50.0;
 	uint32_t seed = 0;
+	bool keep_shape = false;
 	int order = 1, blend = ui::kBlendNormal;
 	double opacity = 1.0;
 };
@@ -177,6 +178,7 @@ Settings read_settings() {
 		f.displace = std::max(u.displace->value, 0.0);
 		f.displace_size = std::max(u.displace_size->value, 1.0);
 		f.seed = static_cast<uint32_t>(std::lround(std::max(u.seed->value, 0.0)));
+		f.keep_shape = u.keep_shape->value;
 		f.order = u.order->value;
 		f.blend = u.blend->value;
 		f.opacity = std::clamp(u.opacity->value / 100.0, 0.0, 1.0);
@@ -416,6 +418,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(t.contrast);
 		hs.add(t.seed);
 	}
+	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
+	double max_grow = 0.0;
+	for (int k = 0; k < s.fill_count; k++)
+		if (!s.fills[k].keep_shape) max_grow = std::max(max_grow, s.fills[k].grow);
+	hs.add(max_grow > 0.0);
 	// 境界とブリッジ
 	hs.add(s.border_expand);
 	hs.add(s.bridge_auto);
@@ -542,12 +549,23 @@ bool render(FILTER_PROC_VIDEO* v) {
 			ImageF sd;
 			Image<int16_t> gx, gy;
 			shape_geometry(alpha, sd, gx, gy);
+			// 拡大する塗りがあるときだけ、形の外の T を延ばす（FMMをもう1回。A = 延ばした T − 近い形のピクセルの T）
+			ImageF ext;
+			if (max_grow > 0.0) extend_outside(alpha, t, ext);
 			c.geom_half.resize(sd.pixels.size() * 4);
-			for (size_t i = 0; i < sd.pixels.size(); i++) {
-				c.geom_half[i * 4 + 0] = float_to_half(sd.pixels[i]);
-				c.geom_half[i * 4 + 1] = float_to_half(gx.pixels[i]);
-				c.geom_half[i * 4 + 2] = float_to_half(gy.pixels[i]);
-				c.geom_half[i * 4 + 3] = 0;
+			for (int y = 0; y < h; y++) {
+				for (int x = 0; x < w; x++) {
+					const size_t i = sd.index(x, y);
+					c.geom_half[i * 4 + 0] = float_to_half(sd.pixels[i]);
+					c.geom_half[i * 4 + 1] = float_to_half(gx.pixels[i]);
+					c.geom_half[i * 4 + 2] = float_to_half(gy.pixels[i]);
+					float delta = 0.0f;
+					if (!ext.empty() && sd.pixels[i] > 0.0f && sd.pixels[i] < kNoShape) {
+						const size_t j = sd.index(std::clamp(x + gx.pixels[i], 0, w - 1), std::clamp(y + gy.pixels[i], 0, h - 1));
+						if (ext.pixels[i] != kNever && t.pixels[j] != kNever) delta = std::max(ext.pixels[i] - t.pixels[j], 0.0f);
+					}
+					c.geom_half[i * 4 + 3] = float_to_half(delta);
+				}
 			}
 		}
 		c.key = key;
@@ -672,7 +690,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int table_n, grad_n, grad_row;
 		float grow, displace, displace_size;
 		uint32_t seed;
-		int mask, unused[3];
+		int keep_shape, unused[3];
 		float bands[kMaxBands][4];
 	};
 	static_assert(sizeof(RenderParams) == 112 + kMaxBands * 16, "constant buffer size");
@@ -708,7 +726,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.displace = static_cast<float>(f.displace);
 		rp.displace_size = static_cast<float>(f.displace_size);
 		rp.seed = f.seed;
-		rp.mask = (f.blend == ui::kBlendSilhouette || f.blend == ui::kBlendStencil) ? 1 : 0;
+		rp.keep_shape = f.keep_shape ? 1 : 0;
 		return rp;
 	};
 	LPCWSTR render_res[] = { kSrc, kArrival, kTable, kGeom };
@@ -740,7 +758,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct BlurParams {
 		int dir[2];
 		float sigma, stride;
-		int taps, unused[3];
+		int taps, keep_shape, unused[2];
 	};
 	static_assert(sizeof(BlurParams) == 32, "constant buffer size");
 	struct CompositeParams {
@@ -762,14 +780,15 @@ bool render(FILTER_PROC_VIDEO* v) {
 			bp.sigma = static_cast<float>(f.blur / 3.0);
 			bp.taps = std::clamp(static_cast<int>(std::ceil(f.blur)), 1, 64);
 			bp.stride = static_cast<float>(f.blur / bp.taps);
-			LPCWSTR r0[] = { kLayer };
+			bp.keep_shape = f.keep_shape ? 1 : 0;
+			LPCWSTR r0[] = { kLayer, kSrc };
 			bp.dir[0] = 1;
 			bp.dir[1] = 0;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 1, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（横）");
-			LPCWSTR r1[] = { kTmp };
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（横）");
+			LPCWSTR r1[] = { kTmp, kSrc };
 			bp.dir[0] = 0;
 			bp.dir[1] = 1;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 1, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（縦）");
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（縦）");
 		}
 		CompositeParams cp{ f.blend, static_cast<float>(f.opacity), first ? 1 : 0, 0 };
 		LPCWSTR r2[] = { kAcc[cur], kLayer };
@@ -779,10 +798,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 		if (!ok) break;
 	}
 	struct FinalParams {
-		int composite, has_fill, preview, unused;
-	} fp{ s.composite, ok ? 1 : 0, s.preview_input ? 1 : 0, 0 };
-	LPCWSTR r3[] = { kAcc[cur], kSrc, kArrival };
-	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 3, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
+		int composite, has_fill, preview;
+		float max_grow;
+	} fp{ s.composite, ok ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
+	static_assert(sizeof(FinalParams) == 16, "constant buffer size");
+	LPCWSTR r3[] = { kAcc[cur], kSrc, kArrival, kGeom };
+	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
 	release_all();
 	return ok && ok2;
 }

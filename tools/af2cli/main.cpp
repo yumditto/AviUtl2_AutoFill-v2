@@ -512,13 +512,14 @@ struct CpuFill {
 	double duration = 1.0, start = 0.0, end = 0.0;
 	int repeat = 1;
 	double grow = 0.0, blur = 0.0;
+	bool keep_shape = false;
 	af2::Blend blend = af2::Blend::Normal;
 	float opacity = 1.0f;
 };
 
 struct CpuScene {
 	af2::ImageRgba8 img;
-	af2::ImageF alpha, t, f, sd;
+	af2::ImageF alpha, t, f, sd, ext;
 	af2::Image<int16_t> gx, gy;
 	af2::SpeedTable table;
 	af2::SecTable sec;
@@ -545,6 +546,7 @@ bool make_scene(const char* path, double px, double py, double speed, CpuScene& 
 		if (v != af2::kNever) t_scale = std::max(t_scale, v);
 	af2::build_sec_table([&](double tv) { return sc.table.sec_at_t(tv); }, t_scale, 1024, sc.sec);
 	af2::shape_geometry(sc.alpha, sc.sd, sc.gx, sc.gy);
+	af2::extend_outside(sc.alpha, sc.t, sc.ext);
 	return true;
 }
 
@@ -561,22 +563,21 @@ af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vect
 		for (int y = 0; y < h; y++) {
 			for (int x = 0; x < w; x++) {
 				const size_t i = sc.alpha.index(x, y);
+				// render_ps と同じ：形の中は不透明で描き、アルファは最後に掛ける
 				const float sd = sc.sd.pixels[i];
 				size_t is = i;
-				// シルエット・ステンシルは元画像のアルファを掛けない（render_ps の mask と同じ）
-				const bool mask = fl.blend == af2::Blend::Silhouette || fl.blend == af2::Blend::Stencil;
-				auto a_of = [&](size_t j) { return mask ? (sc.alpha.pixels[j] > 0.0f ? 1.0f : 0.0f) : sc.alpha.pixels[j]; };
-				float al = a_of(i), e = static_cast<float>(fl.grow);
-				if (fl.grow > 0.0 && sd > 0.0) {
+				float al = sc.alpha.pixels[i] > 0.0f ? 1.0f : 0.0f;
+				float tv = sc.t.pixels[i], fv = sc.f.pixels[i];
+				if (fl.grow > 0.0 && sd > 0.0f && !fl.keep_shape) {
 					is = sc.alpha.index(std::clamp(x + sc.gx.pixels[i], 0, w - 1), std::clamp(y + sc.gy.pixels[i], 0, h - 1));
-					al = std::max(al, a_of(is) * std::clamp(static_cast<float>(fl.grow) - sd + 0.5f, 0.0f, 1.0f));
-					e = static_cast<float>(fl.grow) - sd;
+					tv = sc.ext.pixels[i];
+					fv = 1.0f;
+					al = std::clamp(static_cast<float>(fl.grow) - sd + 0.5f, 0.0f, 1.0f);
 				} else if (fl.grow < 0.0) {
 					al *= std::clamp(-sd + static_cast<float>(fl.grow) + 0.5f, 0.0f, 1.0f);
 				}
-				const float tv = sc.t.pixels[is];
-				if (tv == af2::kNever || al <= 0.0f) continue;
-				const float cov = af2::band_cover(tv, sc.f.pixels[is], e, bands, true, 0.0f);
+				if (tv == af2::kNever || al <= 0.0f || sc.alpha.pixels[is] <= 0.0f) continue;
+				const float cov = af2::band_cover(tv, fv, static_cast<float>(fl.grow), bands, true, 0.0f);
 				if (cov <= 0.0f) continue;
 				af2::Rgba k = fl.color;
 				const auto& p = sc.img.pixels[is];
@@ -594,15 +595,38 @@ af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vect
 				ch[3].pixels[i] = a;
 			}
 		}
-		if (fl.blur > 0.0)
-			for (auto& c : ch) af2::blur(c, fl.blur);
+		if (fl.blur > 0.0) {
+			if (fl.keep_shape) {
+				// 形の中だけで平均（blur_ps の形を保つと同じ考え方）
+				af2::ImageF m(w, h, 0.0f);
+				for (size_t i = 0; i < m.pixels.size(); i++) m.pixels[i] = sc.alpha.pixels[i] > 0.0f ? 1.0f : 0.0f;
+				af2::ImageF mb = m;
+				af2::blur(mb, fl.blur);
+				for (auto& c : ch) {
+					af2::blur(c, fl.blur);
+					for (size_t i = 0; i < c.pixels.size(); i++) c.pixels[i] = m.pixels[i] > 0.0f && mb.pixels[i] > 1e-6f ? c.pixels[i] / mb.pixels[i] : 0.0f;
+				}
+			} else {
+				for (auto& c : ch) af2::blur(c, fl.blur);
+			}
+		}
 		for (size_t i = 0; i < acc.size(); i++)
 			acc[i] = af2::blend(acc[i], af2::Rgba{ ch[0].pixels[i], ch[1].pixels[i], ch[2].pixels[i], ch[3].pixels[i] }, fl.blend, fl.opacity);
 	}
 	af2::ImageRgba8 out(w, h);
 	auto c8 = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+	double max_grow = 0.0;
+	for (const auto& fl : fills)
+		if (!fl.keep_shape) max_grow = std::max(max_grow, fl.grow);
 	for (size_t i = 0; i < acc.size(); i++) {
 		af2::Rgba o = acc[i];
+		// final_ps と同じ：元画像のアルファを最後に掛ける
+		const float a0 = sc.alpha.pixels[i];
+		if (a0 > 0.0f) {
+			const float halo = max_grow > 0.0 ? std::clamp(static_cast<float>(max_grow) - sc.sd.pixels[i] + 0.5f, 0.0f, 1.0f) : 0.0f;
+			const float k = std::max(a0, halo);
+			o = af2::Rgba{ o.r * k, o.g * k, o.b * k, o.a * k };
+		}
 		if (under_input) {
 			const auto& p = sc.img.pixels[i];
 			const float a = p.a / 255.0f;
@@ -661,6 +685,36 @@ int cmd_fill_style(int argc, char** argv) {
 		b.color = white;
 		b.grow = -2.0;
 		fills = { a, b };
+	} else if (kind == "layers") {
+		// 緑の上に青を全部重ねる。縁に緑がにじまなければ成功（にじめば終了コード3）
+		CpuFill a;
+		a.color = af2::Rgba{ 0, 1, 0, 1 };
+		CpuFill b;
+		b.color = af2::Rgba{ 0, 0.2f, 1, 1 };
+		auto img = render_fills(sc, 100.0, { a, b }, false);
+		int leak = 0;
+		for (const auto& p : img.pixels)
+			if (p.g > 0.2f * 255 * (p.b / 255.0f) + 0.12f * 255 + 2) leak++;  // 背景の灰色と青の分を除いた緑
+		save_png((std::string(argv[3]) + "_f0.png").c_str(), img);
+		std::printf("縁ににじんだ画素 %d\n", leak);
+		return leak == 0 ? 0 : 3;
+	} else if (kind == "growgrad") {
+		// グラデーション（フィット）の塗りを12px拡大。形の外もなめらかに広がる
+		CpuFill a;
+		a.mode = 2;
+		a.gradient = { { 0.0f, 0.3f, 0.3f, 0.3f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f } };
+		a.mapping = af2::Mapping::Fit;
+		a.grow = 12.0;
+		CpuFill b;
+		b.color = af2::Rgba{ 0, 0.2f, 1, 1 };
+		fills = { a, b };
+	} else if (kind == "keep") {
+		// 形を保つ：ぼかし16pxでも輪郭は残り、先端だけがぼける
+		CpuFill a;
+		a.color = af2::Rgba{ 1.0f, 0.55f, 0.1f, 1 };
+		a.blur = 16.0;
+		a.keep_shape = true;
+		fills = { a };
 	} else if (kind == "blend") {
 		// 合成モードごとに、塗り1（グラデーション）の上に塗り2（灰色、拡大6px）を重ねる。1枚の画像に縦に並べる
 		const int w = sc.img.width, h = sc.img.height;

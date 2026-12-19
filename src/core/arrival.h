@@ -18,6 +18,10 @@ bool snap_to_opaque(const ImageF& alpha, double& x, double& y);
 
 // 見えている所（A > 0）で届いた T の最大（進行度モードの100%）。届いた所が無ければ0
 float visible_t_max(const ImageF& alpha, const ImageF& t);
+// 形（A ≧ 0.5）で届いた所の T を、形の外へ速さ1で延ばす（塗りの拡大で、形の外の T をなめらかにする）
+// 形の外は min（形のピクセルの T + 距離）に近い値。形の中は元の T のまま。届かない所は kNever
+void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out);
+
 // 見えている所（A > 0）で届いた T の最小（グラデーションのフィット）。届いた所が無ければ0
 float visible_t_min(const ImageF& alpha, const ImageF& t);
 
