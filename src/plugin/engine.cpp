@@ -6,6 +6,7 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 
 #include "core/arrival.h"
 #include "core/bridge.h"
+#include "core/fill.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/hash.h"
@@ -68,6 +70,14 @@ struct Settings {
 	double bridge_thickness = 3.0;
 	int line_count = 0;
 	ui::BridgeLines::Line lines[ui::BridgeLines::kMaxLines] = {};
+	// 塗り1（S5。塗り2〜5は S6）
+	int fill_mode = ui::kFillOriginal;
+	PIXEL_RGBA fill_color{ 255, 255, 255, 255 };
+	std::vector<GradientStop> gradient;
+	int mapping = ui::kMapTrail;
+	double duration = 1.0;
+	double edge_blur = 0.0;
+	int composite = ui::kCompositeNone;
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -131,6 +141,18 @@ Settings read_settings() {
 		for (int i = 0; i < s.line_count; i++) s.lines[i] = data->value->lines[i];
 	}
 	s.exposure = ui.exposure->value;
+	const auto& f1 = ui.fill[0];
+	s.fill_mode = f1.mode->value;
+	s.fill_color = f1.color->value.get_color();
+	const int num = std::clamp(f1.gradient->num, 0, ui::kGradientColors);
+	for (int i = 0; i < num; i++) {
+		const auto& g = f1.gradient->value[i];
+		s.gradient.push_back(GradientStop{ g.get_position() / 100.0f, g.color.r / 255.0f, g.color.g / 255.0f, g.color.b / 255.0f, g.color.a / 255.0f });
+	}
+	s.mapping = f1.mapping->value;
+	s.duration = std::max(f1.duration->value, 0.01);
+	s.edge_blur = std::max(ui.edge_blur->value, 0.0);
+	s.composite = ui.composite->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	return s;
@@ -483,6 +505,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		const FmmStats st = fast_marching(speed, sources, t, initial.empty() ? nullptr : &initial);
 		pack_arrival(t, speed, c.packed, &strength);
 		c.visible_t_max = visible_t_max(alpha, t);
+		c.visible_t_min = visible_t_min(alpha, t);
 		c.key = key;
 		c.width = w;
 		c.height = h;
@@ -495,17 +518,41 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 
 	// 3. 今の t
-	double t_now = 0.0;
+	// 秒：速度モードはオブジェクトの先頭からの秒。進行度モードは「速度」欄の値で t を秒に直す（遅延と同じ。決定事項）
+	double t_now = 0.0, now_sec = 0.0;
+	const double progress_speed = s.speed > 1e-6 ? s.speed : 1.0;
+	std::function<double(double)> sec_of_t;
 	if (s.drive == ui::kDriveSpeed) {
 		t_now = table.t_at_frame(v->object->frame);
+		now_sec = v->object->frame / std::max(table.fps(), 1e-6);
+		sec_of_t = [&](double t) { return table.sec_at_t(t); };
 	} else {
 		t_now = std::clamp(s.progress, 0.0, 100.0) / 100.0 * c.visible_t_max;
+		now_sec = t_now / progress_speed;
 		if (s.progress >= 100.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
+		sec_of_t = [&](double t) { return t / progress_speed; };
+	}
+
+	// 塗られた秒の表とグラデーション（毎フレーム作る。小さいので軽い）
+	constexpr int kTableN = 1024, kGradN = 256;
+	SecTable sec_table;
+	build_sec_table(sec_of_t, c.packed.scale, kTableN, sec_table);
+	std::vector<float> grad;
+	build_gradient_lut(s.gradient, kGradN, grad);
+	std::vector<uint16_t> table_data(static_cast<size_t>(kTableN) * 2 * 4, 0);
+	for (int i = 0; i < kTableN; i++) {
+		uint16_t* p = &table_data[static_cast<size_t>(i) * 4];
+		split_half(sec_table.sec[static_cast<size_t>(i)] / sec_table.sec_scale, p[0], p[1]);
+		p[3] = float_to_half(1.0f);
+		uint16_t* q = &table_data[(static_cast<size_t>(kTableN) + i) * 4];
+		const float* g = &grad[static_cast<size_t>(std::min(i, kGradN - 1)) * 4];
+		for (int k = 0; k < 4; k++) q[k] = float_to_half(g[k]);
 	}
 
 	// 4. GPU
 	const LPCWSTR kSrc = L"resource:af2_src";
 	const LPCWSTR kArrival = L"resource:af2_arrival";
+	const LPCWSTR kTable = L"resource:af2_table";
 	if (!v->copy_image_resource(kSrc, L"object")) {
 		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
 		return false;
@@ -526,24 +573,60 @@ bool render(FILTER_PROC_VIDEO* v) {
 			map_upload[i * 4 + 1] = c.bridge_half[i];
 		}
 		upload = map_upload.data();
+	} else if (s.view == ui::kViewResult && s.composite == ui::kCompositeSpeedMap) {
+		// 速度マップに重ねるときは A に速度マップを入れる（A は始点の表示にしか使わないため）
+		map_upload = c.packed.data;
+		const uint16_t one = float_to_half(1.0f);
+		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) map_upload[i * 4 + 3] = c.map_half.empty() ? one : c.map_half[i];
+		upload = map_upload.data();
+	}
+	if (!v->set_image_resource_data(kTable, table_data.data(), kTableN, 2, kTableN * 8, INPUT_PIXEL_FORMAT::HF64)) {
+		log::warn(L"[AutoFill2] 描画：表の送信に失敗");
+		v->release_image_resource(kSrc);
+		return false;
 	}
 	if (!v->set_image_resource_data(kArrival, upload, w, h, w * 8, INPUT_PIXEL_FORMAT::HF64)) {
 		log::warn(L"[AutoFill2] 描画：Tの送信に失敗");
 		v->release_image_resource(kSrc);
 		return false;
 	}
+	// render_ps.hlsl の cbuffer と同じ並び（16バイトずつ）
 	struct Params {
 		float t_now, t_scale, t_vis_max;
-		int view, antialias, unused[3];
-	} params = { static_cast<float>(t_now), c.packed.scale, c.visible_t_max, s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : s.view == ui::kViewBorders ? 4 : 0, s.antialias ? 1 : 0,
-				 { 0, 0, 0 } };
-	static_assert(sizeof(Params) % 16 == 0, "constant buffer size");
-	LPCWSTR resources[] = { kSrc, kArrival };
-	const bool ok = v->exec_pixelshader_data(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", resources, 2, &params,
+		int view;
+		int antialias, fill_mode, mapping, composite;
+		float color[4];
+		float now_sec, duration, sec_scale, t_min;
+		float edge_blur;
+		int table_n, grad_n, unused;
+	} params{};
+	static_assert(sizeof(Params) == 80, "constant buffer size");
+	params.t_now = static_cast<float>(t_now);
+	params.t_scale = c.packed.scale;
+	params.t_vis_max = c.visible_t_max;
+	params.view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : s.view == ui::kViewBorders ? 4 : 0;
+	params.antialias = s.antialias ? 1 : 0;
+	params.fill_mode = s.fill_mode;
+	params.mapping = s.mapping;
+	params.composite = s.composite;
+	params.color[0] = s.fill_color.r / 255.0f;
+	params.color[1] = s.fill_color.g / 255.0f;
+	params.color[2] = s.fill_color.b / 255.0f;
+	params.color[3] = s.fill_color.a / 255.0f;
+	params.now_sec = static_cast<float>(now_sec);
+	params.duration = static_cast<float>(s.duration);
+	params.sec_scale = sec_table.sec_scale;
+	params.t_min = c.visible_t_min;
+	params.edge_blur = static_cast<float>(s.edge_blur);
+	params.table_n = kTableN;
+	params.grad_n = kGradN;
+	LPCWSTR resources[] = { kSrc, kArrival, kTable };
+	const bool ok = v->exec_pixelshader_data(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", resources, 3, &params,
 											 static_cast<int>(sizeof(params)), nullptr, nullptr);
 	if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗");
 	v->release_image_resource(kSrc);
 	v->release_image_resource(kArrival);
+	v->release_image_resource(kTable);
 	return ok;
 }
 

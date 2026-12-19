@@ -52,4 +52,12 @@ float visible_t_max(const ImageF& alpha, const ImageF& t) {
 	return m;
 }
 
+float visible_t_min(const ImageF& alpha, const ImageF& t) {
+	float m = kNever;
+	for (size_t i = 0; i < t.pixels.size() && i < alpha.pixels.size(); i++) {
+		if (alpha.pixels[i] > 0.0f && t.pixels[i] != kNever) m = std::min(m, t.pixels[i]);
+	}
+	return m == kNever ? 0.0f : m;
+}
+
 } // namespace af2

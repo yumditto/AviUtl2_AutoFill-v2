@@ -18,5 +18,7 @@ bool snap_to_opaque(const ImageF& alpha, double& x, double& y);
 
 // 見えている所（A > 0）で届いた T の最大（進行度モードの100%）。届いた所が無ければ0
 float visible_t_max(const ImageF& alpha, const ImageF& t);
+// 見えている所（A > 0）で届いた T の最小（グラデーションのフィット）。届いた所が無ければ0
+float visible_t_min(const ImageF& alpha, const ImageF& t);
 
 } // namespace af2

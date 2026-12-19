@@ -13,6 +13,7 @@
 #include "core/arrival.h"
 #include "core/bridge.h"
 #include "core/distance.h"
+#include "core/fill.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/margin.h"
@@ -537,6 +538,63 @@ TEST(draw_segments_thickness) {
 	CHECK(b.at(25, 11) > 0.99f);  // 距離 1.5
 	CHECK(b.at(25, 13) < 0.01f);  // 距離 3.5
 	CHECK(b.at(25, 0) == 0.0f);
+}
+
+TEST(gradient_lut_sorts_and_interpolates) {
+	std::vector<float> lut;
+	// 位置の逆順に渡しても並べ直す
+	af2::build_gradient_lut({ { 1.0f, 0, 0, 1, 1 }, { 0.0f, 1, 0, 0, 1 } }, 5, lut);
+	CHECK(std::abs(lut[0] - 1.0f) < 1e-6f && std::abs(lut[2]) < 1e-6f);	 // 先頭は赤
+	CHECK(std::abs(lut[4 * 4 + 2] - 1.0f) < 1e-6f);						 // 最後は青
+	CHECK(std::abs(lut[2 * 4 + 0] - 0.5f) < 1e-6f && std::abs(lut[2 * 4 + 2] - 0.5f) < 1e-6f);
+	// 位置が全部同じなら等間隔
+	af2::build_gradient_lut({ { 0.0f, 0, 0, 0, 1 }, { 0.0f, 1, 1, 1, 1 } }, 3, lut);
+	CHECK(std::abs(lut[1 * 4] - 0.5f) < 1e-6f);
+	// 端より外は端の色
+	af2::build_gradient_lut({ { 0.3f, 1, 0, 0, 1 }, { 0.6f, 0, 1, 0, 0.5f } }, 11, lut);
+	CHECK(lut[0] == 1.0f && lut[10 * 4 + 1] == 1.0f && lut[10 * 4 + 3] == 0.5f);
+	// 色が無ければ白
+	af2::build_gradient_lut({}, 4, lut);
+	CHECK(lut[0] == 1.0f && lut[3] == 1.0f);
+}
+
+TEST(sec_table_inverts_speed) {
+	af2::SpeedTable table;
+	table.build_constant(200.0, 30.0, 1.0, 400);
+	af2::SecTable sec;
+	af2::build_sec_table([&](double t) { return table.sec_at_t(t); }, 1000.0f, 1024, sec);
+	CHECK(std::abs(af2::sec_lookup(sec, 0.0f)) < 1e-4f);
+	CHECK(std::abs(af2::sec_lookup(sec, 500.0f) - 2.5f) < 1e-3f);
+	CHECK(std::abs(af2::sec_lookup(sec, 1000.0f) - 5.0f) < 1e-3f);
+	// 16bit2つに分けても戻る
+	float worst = 0.0f;
+	for (float v : sec.sec) {
+		uint16_t hi, lo;
+		af2::split_half(v / sec.sec_scale, hi, lo);
+		const float back = (af2::half_to_float(hi) + af2::half_to_float(lo) / af2::kLoScale) * sec.sec_scale;
+		worst = std::max(worst, std::abs(back - v));
+	}
+	std::printf("  秒の表の誤差の最大 %.6f 秒\n", worst);
+	CHECK(worst < 1e-4f);
+}
+
+TEST(gradient_mapping_and_cover) {
+	using af2::Mapping;
+	// 軌跡：塗られたばかりは0、持続時間たつと1
+	CHECK(af2::gradient_u(Mapping::Trail, 2.0f, 2.0f, 0, 0, 0, 1.0f) == 0.0f);
+	CHECK(std::abs(af2::gradient_u(Mapping::Trail, 2.5f, 2.0f, 0, 0, 0, 1.0f) - 0.5f) < 1e-6f);
+	CHECK(af2::gradient_u(Mapping::Trail, 9.0f, 2.0f, 0, 0, 0, 1.0f) == 1.0f);
+	// 到達順：塗られた秒 ÷ 持続時間
+	CHECK(std::abs(af2::gradient_u(Mapping::Order, 9.0f, 1.0f, 0, 0, 0, 4.0f) - 0.25f) < 1e-6f);
+	// フィット：先端0、いちばん早い所1
+	CHECK(af2::gradient_u(Mapping::Fit, 0, 0, 100.0f, 100.0f, 0.0f, 1.0f) == 0.0f);
+	CHECK(af2::gradient_u(Mapping::Fit, 0, 0, 100.0f, 0.0f, 0.0f, 1.0f) == 1.0f);
+	CHECK(std::abs(af2::gradient_u(Mapping::Fit, 0, 0, 100.0f, 60.0f, 20.0f, 1.0f) - 0.5f) < 1e-6f);
+	// 先端
+	CHECK(af2::front_cover(10.0f, 10.0f, 1.0f, true, 0.0f) == 0.5f);
+	CHECK(af2::front_cover(10.0f, 10.5f, 1.0f, false, 0.0f) == 0.0f);
+	CHECK(af2::front_cover(10.0f, 9.5f, 1.0f, false, 0.0f) == 1.0f);
+	CHECK(std::abs(af2::front_cover(10.0f, 5.0f, 1.0f, true, 20.0f) - 0.75f) < 1e-6f);  // 縁のぼかし20pxで5px内側
 }
 
 int main() {
