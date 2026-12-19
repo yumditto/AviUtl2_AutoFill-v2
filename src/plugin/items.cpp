@@ -271,17 +271,14 @@ State* build() {
 	it.bridge_auto = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::自動", true);
 	it.bridge_max_distance = b.track(L"ブリッジ::最大距離", 0.0, 0.0, 5000.0, 1.0, L"無制限");
 	it.bridge_lines = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::線", false);
+	// ボタンは非表示ルールの対象外。グループに入れて隠しても見出ししか消えなかった（実機、docs/05 #5）ので、常に出しておく
+	b.add<FILTER_ITEM_BUTTON>(L"線を追加", &buttons::on_add_bridge_line);
+	b.add<FILTER_ITEM_BUTTON>(L"線を削除", &buttons::on_remove_bridge_line);
 	it.bridge_layer = b.track(L"ブリッジ::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
 	it.bridge_channel = b.add<FILTER_ITEM_SELECT>(L"ブリッジ::チャンネル", kChannelAlpha, g_bridge_channel_list);
 	it.bridge_thickness = b.track(L"ブリッジ::太さ", 3.0, 1.0, 200.0, 0.1);
 	it.bridge_data = b.add<FILTER_ITEM_DATA<BridgeLines>>(L"ブリッジ::線データ");
 	b.hide(L"ブリッジ::最大距離", L"ブリッジ::自動", Op::EQUAL, 0);
-
-	// ボタンは非表示ルールの対象外なので、グループごと隠す
-	b.add<FILTER_ITEM_GROUP>(L"ブリッジ線", true);
-	b.hide(L"ブリッジ線", L"ブリッジ::線", Op::EQUAL, 0);
-	b.add<FILTER_ITEM_BUTTON>(L"線を追加", &buttons::on_add_bridge_line);
-	b.add<FILTER_ITEM_BUTTON>(L"線を削除", &buttons::on_remove_bridge_line);
 
 	//------------------------------------------------------------------
 	// 塗り1〜5
