@@ -10,6 +10,7 @@
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
+#include "core/resample.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
 
@@ -42,13 +43,15 @@ struct ArrivalInput {
 	std::function<double(double)> sec_to_t;
 	ImageF layer_value;	 // レイヤー始点。空なら始点無し
 
+	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
 	double extend_px = 0.0;  // 形の外の T を延ばす距離（px。拡大する塗りがあるとき。0なら延ばさない）
 };
 
 // 始点に関係しない途中の結果（S8）。点を動かしただけなら、これを使い回して FMM から先だけ計算する
 struct ArrivalField {
-	int width = 0, height = 0;
+	int width = 0, height = 0;	// 出力の大きさ
+	double scale = 1.0;			// 計算解像度。speed と reach はこの倍率の大きさ
 	ImageF speed;	// F（速度マップを掛けた後）
 	ImageF reach;	// 塗りが通れる所（形＋橋。点を通れる所へ動かすのに使う）
 	bool has_geom = false;

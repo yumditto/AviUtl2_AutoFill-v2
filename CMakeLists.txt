@@ -35,6 +35,7 @@ add_library(af2core STATIC
 	src/core/fill.cpp
 	src/core/speed_table.cpp
 	src/core/pipeline.cpp
+	src/core/resample.cpp
 )
 target_include_directories(af2core PUBLIC src)
 # S8：前処理を並列に動かす（std::thread）

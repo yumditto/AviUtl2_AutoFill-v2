@@ -104,6 +104,7 @@ struct Settings {
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
+	int resolution = ui::kResFull;
 };
 
 Settings read_settings() {
@@ -196,6 +197,7 @@ Settings read_settings() {
 	s.char_delay = std::max(ui.char_delay->value, 0.0);
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
+	s.resolution = ui.resolution->value;
 	return s;
 }
 
@@ -490,6 +492,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	for (int k = 0; k < s.fill_count; k++)
 		if (s.fills[k].grow < 0.0) need_geom = true;
 	hf.add(need_geom);
+	// 計算解像度（1/2・等倍・2倍）。T は出力の px に直すので、速度の意味は変わらない
+	const double calc_scale = s.resolution == ui::kResHalf ? 0.5 : s.resolution == ui::kResDouble ? 2.0 : 1.0;
+	hf.add(calc_scale);
 	// 境界とブリッジ
 	hf.add(s.border_expand);
 	hf.add(s.bridge_auto);
@@ -572,6 +577,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		in.layer_value = std::move(layer_value);
 		in.extend_px = extend_px;
 		in.need_geom = need_geom;
+		in.scale = calc_scale;
 
 		ArrivalOutput out;
 		try {

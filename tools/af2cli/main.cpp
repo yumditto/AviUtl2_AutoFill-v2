@@ -752,7 +752,7 @@ int cmd_fill_style(int argc, char** argv) {
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
-				 "  af2cli bench <幅> <高さ> <text|full> [スレッド数] [回数]\n"
+				 "  af2cli bench <幅> <高さ> <text|full> [スレッド数] [回数] [計算解像度]\n"
 				 "  af2cli gen-circle <out.png> <size>\n"
 				 "  af2cli alpha <in.png> <out.png>\n"
 				 "  af2cli pad <in.png> <out.png> <margin>\n"
@@ -795,6 +795,7 @@ int cmd_bench(int argc, char** argv) {
 	const int threads = argc > 5 ? std::atoi(argv[5]) : af2::default_threads();
 	const int reps = argc > 6 ? std::max(std::atoi(argv[6]), 1) : 3;
 	af2::ArrivalInput in;
+	in.scale = argc > 7 ? std::atof(argv[7]) : 1.0;	 // 計算解像度
 	in.alpha = bench_shape(w, h, kind);
 	in.luma = in.alpha;
 	in.border = 1.0;
@@ -825,7 +826,7 @@ int cmd_bench(int argc, char** argv) {
 		}
 		std::sort(totals.begin(), totals.end());
 		std::sort(moves.begin(), moves.end());
-		std::printf("%dx%d %s threads=%d: %.1f ms, point move %.1f ms (median of %d)\n ", w, h, kind.c_str(), th, totals[totals.size() / 2],
+		std::printf("%dx%d %s scale=%.2f threads=%d: %.1f ms, point move %.1f ms (median of %d)\n ", w, h, kind.c_str(), in.scale, th, totals[totals.size() / 2],
 					moves[moves.size() / 2], reps);
 		for (const auto& [name, ms] : field.timings) std::printf(" %s=%.1f", name.c_str(), ms);
 		for (const auto& [name, ms] : out.timings) std::printf(" %s=%.1f", name.c_str(), ms);

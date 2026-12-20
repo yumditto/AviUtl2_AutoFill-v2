@@ -131,7 +131,16 @@ int main() {
 	const auto& ui = af2::ui::items();
 	if (ui.fill[0].mode->value != af2::ui::kFillOriginal) fail("塗り1の初期は元画像");
 	if (!ui.bridge_auto->value) fail("自動ブリッジの初期はオン");
-	if (!ui.map_flow->value) fail("形に沿う流れの初期はオン");
+	if (ui.map_flow->value) fail("形に沿う流れの初期はオフ（先端が円く広がる）");
+	for (int k = 0; k < af2::ui::kMaxFills; k++)
+		if (ui.fill[k].start->value != 10.0 * k) fail("塗りの開始の初期は 0, 10, 20, …");
+	// 「初期値に戻す」：グループごとに1つ（プリセット以外）。中の値は項目を作ったときの値
+	int resets = 0;
+	for (int i = 0; i < af2::ui::kMaxResetGroups; i++)
+		if (af2::ui::reset_group(i)) resets++;
+	if (type_count[L"button"] != 3 + (resets - 1)) fail("初期値に戻すボタンの数");
+	const auto* g0 = af2::ui::reset_group(0);
+	if (!g0 || std::wstring(g0->name) != L"基本" || g0->items.size() < 20) fail("基本の初期値の表");
 	if (ui.fill[0].gradient->num != 2) fail("グラデーションの初期は2色");
 
 	std::printf("%s（%d件の問題）\n", g_errors == 0 ? "OK" : "NG", g_errors);

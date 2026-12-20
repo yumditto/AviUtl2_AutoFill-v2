@@ -20,6 +20,7 @@
 #include "core/noise.h"
 #include "core/parallel.h"
 #include "core/pipeline.h"
+#include "core/resample.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
 #include "core/speed_table.h"
@@ -767,6 +768,51 @@ TEST(parallel_for_covers_all) {
 			for (int i = b; i < e; i++) hit[static_cast<size_t>(i)]++;
 		});
 		CHECK(std::all_of(hit.begin(), hit.end(), [](int v) { return v == 1; }));
+	}
+}
+
+// S8：計算解像度の拡大縮小
+TEST(resample_image_and_arrival) {
+	af2::ImageF a(4, 2, 0.0f);
+	for (int y = 0; y < 2; y++)
+		for (int x = 0; x < 2; x++) a.at(x, y) = 1.0f;
+	af2::ImageF half = af2::resize_image(a, 2, 1);	// 面積の平均
+	CHECK(half.width == 2 && half.height == 1 && std::abs(half.at(0, 0) - 1.0f) < 1e-6f && std::abs(half.at(1, 0)) < 1e-6f);
+	af2::ImageF big = af2::resize_image(half, 4, 2);  // 直線補間
+	CHECK(std::abs(big.at(0, 0) - 1.0f) < 1e-6f && std::abs(big.at(1, 0) - 0.75f) < 1e-6f && std::abs(big.at(3, 1)) < 1e-6f);
+	af2::ImageF t(2, 1, af2::kNever);
+	t.at(0, 0) = 10.0f;
+	af2::ImageF t2 = af2::resize_arrival(t, 4, 1, 2.0f);  // 届かない所は混ぜない。値は2倍
+	CHECK(t2.at(0, 0) == 20.0f && t2.at(1, 0) == 20.0f && t2.at(2, 0) == 20.0f && t2.at(3, 0) == af2::kNever);
+	CHECK(af2::scaled_size(5, 0.5) == 3 && af2::scaled_size(1, 0.5) == 1 && af2::scaled_size(7, 2.0) == 14);
+}
+
+// S8：計算解像度 1/2・2倍でも、T は出力の px でほぼ同じ
+TEST(pipeline_scale_keeps_units) {
+	const int w = 200, h = 120;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	af2::draw_segments({ { 20, 60, 180, 60 } }, 30.0, in.alpha);
+	in.border = 1.0;
+	in.points.push_back(af2::Source{ 25.0, 60.0, 0.0, 5.0 });
+	in.need_geom = false;
+	af2::ArrivalField f1;
+	af2::ArrivalOutput o1;
+	af2::compute_arrival(in, f1, o1, 2);
+	for (double sc : { 0.5, 2.0 }) {
+		in.scale = sc;
+		af2::ArrivalField f;
+		af2::ArrivalOutput o;
+		af2::compute_arrival(in, f, o, 2);
+		CHECK(f.scale == sc && f.speed.width == af2::scaled_size(w, sc));
+		CHECK(o.packed.data.size() == o1.packed.data.size() && f.shape_half.size() == static_cast<size_t>(w) * h);
+		// 線の右端近く（始点から約150px、遅延の t0 = 5）
+		const size_t i = static_cast<size_t>(60) * w + 175;
+		const float ta = af2::unpack_arrival_t(o1.packed, i), tb = af2::unpack_arrival_t(o.packed, i);
+		CHECK(std::abs(ta - 155.0f) < 3.0f);
+		CHECK(std::abs(tb - ta) < 3.0f);
+		// 縁の薄いピクセル（F が小さい）の T は解像度で少し変わる。4%まで
+		CHECK(std::abs(o.visible_t_max - o1.visible_t_max) < 0.04f * o1.visible_t_max);
 	}
 }
 
