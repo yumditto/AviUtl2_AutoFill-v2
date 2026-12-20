@@ -55,6 +55,7 @@ struct FillItems {
 	FILTER_ITEM_TRACK* displace;
 	FILTER_ITEM_TRACK* displace_size;
 	FILTER_ITEM_TRACK* seed;
+	FILTER_ITEM_CHECK* keep_shape;
 	FILTER_ITEM_SELECT* order;
 	FILTER_ITEM_SELECT* blend;
 	FILTER_ITEM_TRACK* opacity;

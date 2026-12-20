@@ -52,6 +52,15 @@ float visible_t_max(const ImageF& alpha, const ImageF& t) {
 	return m;
 }
 
+void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out) {
+	ImageF speed(t.width, t.height, 1.0f), initial(t.width, t.height, kNever);
+	for (size_t i = 0; i < t.pixels.size(); i++)
+		if (alpha.pixels[i] >= 0.5f && t.pixels[i] != kNever) initial.pixels[i] = t.pixels[i];
+	fast_marching(speed, {}, out, &initial);
+	for (size_t i = 0; i < t.pixels.size(); i++)
+		if (alpha.pixels[i] >= 0.5f) out.pixels[i] = t.pixels[i];
+}
+
 float visible_t_min(const ImageF& alpha, const ImageF& t) {
 	float m = kNever;
 	for (size_t i = 0; i < t.pixels.size() && i < alpha.pixels.size(); i++) {

@@ -16,6 +16,7 @@
 
 #include "core/arrival.h"
 #include "core/bridge.h"
+#include "core/distance.h"
 #include "core/fill.h"
 #include "core/fmm.h"
 #include "core/half.h"
@@ -27,6 +28,9 @@
 #include "effect_data.h"
 #include "items.h"
 #include "log.h"
+#include "shaders/blur_ps.h"
+#include "shaders/composite_ps.h"
+#include "shaders/final_ps.h"
 #include "shaders/render_ps.h"
 
 namespace af2::engine {
@@ -39,6 +43,20 @@ constexpr size_t kMaxCachePerEffect = 256;	// 個別オブジェクトの文字�
 // フィルタ処理中に値が書き換わらないよう、最初に写しておく
 struct PointSetting {
 	double x = 0.0, y = 0.0, radius = 0.0, delay = 0.0;
+};
+
+struct FillSetting {
+	int mode = ui::kFillOriginal;
+	PIXEL_RGBA color{ 255, 255, 255, 255 };
+	std::vector<GradientStop> gradient;
+	int mapping = ui::kMapTrail;
+	double duration = 1.0, start = 0.0, end = 0.0;
+	int repeat = 1;
+	double grow = 0.0, blur = 0.0, displace = 0.0, displace_size = 50.0;
+	uint32_t seed = 0;
+	bool keep_shape = false;
+	int order = 1, blend = ui::kBlendNormal;
+	double opacity = 1.0;
 };
 
 struct Settings {
@@ -70,14 +88,12 @@ struct Settings {
 	double bridge_thickness = 3.0;
 	int line_count = 0;
 	ui::BridgeLines::Line lines[ui::BridgeLines::kMaxLines] = {};
-	// 塗り1（S5。塗り2〜5は S6）
-	int fill_mode = ui::kFillOriginal;
-	PIXEL_RGBA fill_color{ 255, 255, 255, 255 };
-	std::vector<GradientStop> gradient;
-	int mapping = ui::kMapTrail;
-	double duration = 1.0;
+	// 塗り1〜5（毎フレームの描画だけで使う。キャッシュのキーには入れない）
+	int fill_count = 1;
+	FillSetting fills[ui::kMaxFills];
 	double edge_blur = 0.0;
 	int composite = ui::kCompositeNone;
+	bool preview_input = false;
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -141,18 +157,35 @@ Settings read_settings() {
 		for (int i = 0; i < s.line_count; i++) s.lines[i] = data->value->lines[i];
 	}
 	s.exposure = ui.exposure->value;
-	const auto& f1 = ui.fill[0];
-	s.fill_mode = f1.mode->value;
-	s.fill_color = f1.color->value.get_color();
-	const int num = std::clamp(f1.gradient->num, 0, ui::kGradientColors);
-	for (int i = 0; i < num; i++) {
-		const auto& g = f1.gradient->value[i];
-		s.gradient.push_back(GradientStop{ g.get_position() / 100.0f, g.color.r / 255.0f, g.color.g / 255.0f, g.color.b / 255.0f, g.color.a / 255.0f });
+	s.fill_count = std::clamp(ui.fill_count->value, 1, ui::kMaxFills);
+	for (int k = 0; k < ui::kMaxFills; k++) {
+		const auto& u = ui.fill[k];
+		auto& f = s.fills[k];
+		f.mode = u.mode->value;
+		f.color = u.color->value.get_color();
+		const int num = std::clamp(u.gradient->num, 0, ui::kGradientColors);
+		for (int i = 0; i < num; i++) {
+			const auto& g = u.gradient->value[i];
+			f.gradient.push_back(GradientStop{ g.get_position() / 100.0f, g.color.r / 255.0f, g.color.g / 255.0f, g.color.b / 255.0f, g.color.a / 255.0f });
+		}
+		f.mapping = u.mapping->value;
+		f.duration = std::max(u.duration->value, 0.01);
+		f.start = std::max(u.start->value, 0.0);
+		f.end = std::max(u.end->value, 0.0);
+		f.repeat = std::clamp(static_cast<int>(std::lround(u.repeat->value)), 1, kMaxBands);
+		f.grow = u.grow->value;
+		f.blur = std::max(u.blur->value, 0.0);
+		f.displace = std::max(u.displace->value, 0.0);
+		f.displace_size = std::max(u.displace_size->value, 1.0);
+		f.seed = static_cast<uint32_t>(std::lround(std::max(u.seed->value, 0.0)));
+		f.keep_shape = u.keep_shape->value;
+		f.order = u.order->value;
+		f.blend = u.blend->value;
+		f.opacity = std::clamp(u.opacity->value / 100.0, 0.0, 1.0);
 	}
-	s.mapping = f1.mapping->value;
-	s.duration = std::max(f1.duration->value, 0.01);
 	s.edge_blur = std::max(ui.edge_blur->value, 0.0);
 	s.composite = ui.composite->value;
+	s.preview_input = ui.preview_input->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	return s;
@@ -385,6 +418,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(t.contrast);
 		hs.add(t.seed);
 	}
+	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
+	double max_grow = 0.0;
+	for (int k = 0; k < s.fill_count; k++)
+		if (!s.fills[k].keep_shape) max_grow = std::max(max_grow, s.fills[k].grow);
+	hs.add(max_grow > 0.0);
 	// 境界とブリッジ
 	hs.add(s.border_expand);
 	hs.add(s.bridge_auto);
@@ -506,6 +544,30 @@ bool render(FILTER_PROC_VIDEO* v) {
 		pack_arrival(t, speed, c.packed, &strength);
 		c.visible_t_max = visible_t_max(alpha, t);
 		c.visible_t_min = visible_t_min(alpha, t);
+		// 形の符号つき距離と、近い形のピクセルへのずれ（塗りの拡大縮小）
+		{
+			ImageF sd;
+			Image<int16_t> gx, gy;
+			shape_geometry(alpha, sd, gx, gy);
+			// 拡大する塗りがあるときだけ、形の外の T を延ばす（FMMをもう1回。A = 延ばした T − 近い形のピクセルの T）
+			ImageF ext;
+			if (max_grow > 0.0) extend_outside(alpha, t, ext);
+			c.geom_half.resize(sd.pixels.size() * 4);
+			for (int y = 0; y < h; y++) {
+				for (int x = 0; x < w; x++) {
+					const size_t i = sd.index(x, y);
+					c.geom_half[i * 4 + 0] = float_to_half(sd.pixels[i]);
+					c.geom_half[i * 4 + 1] = float_to_half(gx.pixels[i]);
+					c.geom_half[i * 4 + 2] = float_to_half(gy.pixels[i]);
+					float delta = 0.0f;
+					if (!ext.empty() && sd.pixels[i] > 0.0f && sd.pixels[i] < kNoShape) {
+						const size_t j = sd.index(std::clamp(x + gx.pixels[i], 0, w - 1), std::clamp(y + gy.pixels[i], 0, h - 1));
+						if (ext.pixels[i] != kNever && t.pixels[j] != kNever) delta = std::max(ext.pixels[i] - t.pixels[j], 0.0f);
+					}
+					c.geom_half[i * 4 + 3] = float_to_half(delta);
+				}
+			}
+		}
 		c.key = key;
 		c.width = w;
 		c.height = h;
@@ -533,101 +595,217 @@ bool render(FILTER_PROC_VIDEO* v) {
 		sec_of_t = [&](double t) { return t / progress_speed; };
 	}
 
-	// 塗られた秒の表とグラデーション（毎フレーム作る。小さいので軽い）
-	constexpr int kTableN = 1024, kGradN = 256;
+	// 帯を作るときの「秒 → t」。今の秒ちょうどは今の t（進行度100%で全部埋めるため）
+	auto t_of_sec = [&](double sec) {
+		if (sec >= now_sec - 1e-9) return t_now;
+		return s.drive == ui::kDriveSpeed ? table.t_at_sec(sec) : sec * progress_speed;
+	};
+
+	// 塗られた秒の表と、塗り1〜5のグラデーション（毎フレーム作る。小さいので軽い）
+	constexpr int kTableN = 1024, kGradN = 256, kTableRows = 1 + ui::kMaxFills;
 	SecTable sec_table;
 	build_sec_table(sec_of_t, c.packed.scale, kTableN, sec_table);
-	std::vector<float> grad;
-	build_gradient_lut(s.gradient, kGradN, grad);
-	std::vector<uint16_t> table_data(static_cast<size_t>(kTableN) * 2 * 4, 0);
+	std::vector<uint16_t> table_data(static_cast<size_t>(kTableN) * kTableRows * 4, 0);
 	for (int i = 0; i < kTableN; i++) {
 		uint16_t* p = &table_data[static_cast<size_t>(i) * 4];
 		split_half(sec_table.sec[static_cast<size_t>(i)] / sec_table.sec_scale, p[0], p[1]);
 		p[3] = float_to_half(1.0f);
-		uint16_t* q = &table_data[(static_cast<size_t>(kTableN) + i) * 4];
-		const float* g = &grad[static_cast<size_t>(std::min(i, kGradN - 1)) * 4];
-		for (int k = 0; k < 4; k++) q[k] = float_to_half(g[k]);
+	}
+	for (int k = 0; k < ui::kMaxFills; k++) {
+		std::vector<float> grad;
+		build_gradient_lut(s.fills[k].gradient, kGradN, grad);
+		for (int i = 0; i < kTableN; i++) {
+			uint16_t* q = &table_data[(static_cast<size_t>(kTableN) * (1 + k) + i) * 4];
+			const float* g = &grad[static_cast<size_t>(std::min(i, kGradN - 1)) * 4];
+			for (int j = 0; j < 4; j++) q[j] = float_to_half(g[j]);
+		}
 	}
 
-	// 4. GPU
+	// 4. GPU：塗りごとに描く → ぼかし → 合成。最後に下地の上に置く
 	const LPCWSTR kSrc = L"resource:af2_src";
 	const LPCWSTR kArrival = L"resource:af2_arrival";
 	const LPCWSTR kTable = L"resource:af2_table";
-	if (!v->copy_image_resource(kSrc, L"object")) {
+	const LPCWSTR kGeom = L"resource:af2_geom";
+	const LPCWSTR kLayer = L"resource:af2_layer";
+	const LPCWSTR kTmp = L"resource:af2_tmp";
+	const LPCWSTR kAcc[2] = { L"resource:af2_acc0", L"resource:af2_acc1" };
+	std::vector<LPCWSTR> made;
+	auto release_all = [&]() {
+		for (LPCWSTR r : made) v->release_image_resource(r);
+	};
+	auto copy_object = [&](LPCWSTR name) {
+		if (!v->copy_image_resource(name, L"object")) return false;
+		made.push_back(name);
+		return true;
+	};
+	auto upload = [&](LPCWSTR name, const uint16_t* data, int width, int height) {
+		if (!v->set_image_resource_data(name, data, width, height, width * 8, INPUT_PIXEL_FORMAT::HF64)) return false;
+		made.push_back(name);
+		return true;
+	};
+	if (!copy_object(kSrc)) {
 		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
 		return false;
 	}
-	// 速度マップの表示では B（F）を速度マップに入れ替えて送る（マップが無いときは1＝白）
-	const uint16_t* upload = c.packed.data.data();
-	std::vector<uint16_t> map_upload;
+	// 確認表示では中身を入れ替えて送る
+	const uint16_t* arrival_data = c.packed.data.data();
+	std::vector<uint16_t> swapped;
+	const size_t n_px = static_cast<size_t>(w) * h;
 	if (s.view == ui::kViewSpeedMap) {
-		map_upload = c.packed.data;
+		// B（F）を速度マップに（マップが無いときは1＝白）
+		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
-		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) map_upload[i * 4 + 2] = c.map_half.empty() ? one : c.map_half[i];
-		upload = map_upload.data();
-	} else if (s.view == ui::kViewBorders && c.shape_half.size() == static_cast<size_t>(w) * h) {
-		// 境界とブリッジの表示では R = 形、G = 橋 を送る
-		map_upload = c.packed.data;
-		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) {
-			map_upload[i * 4 + 0] = c.shape_half[i];
-			map_upload[i * 4 + 1] = c.bridge_half[i];
+		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 2] = c.map_half.empty() ? one : c.map_half[i];
+		arrival_data = swapped.data();
+	} else if (s.view == ui::kViewBorders && c.shape_half.size() == n_px) {
+		// R = 形、G = 橋
+		swapped = c.packed.data;
+		for (size_t i = 0; i < n_px; i++) {
+			swapped[i * 4 + 0] = c.shape_half[i];
+			swapped[i * 4 + 1] = c.bridge_half[i];
 		}
-		upload = map_upload.data();
+		arrival_data = swapped.data();
 	} else if (s.view == ui::kViewResult && s.composite == ui::kCompositeSpeedMap) {
 		// 速度マップに重ねるときは A に速度マップを入れる（A は始点の表示にしか使わないため）
-		map_upload = c.packed.data;
+		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
-		for (size_t i = 0; i < static_cast<size_t>(w) * h; i++) map_upload[i * 4 + 3] = c.map_half.empty() ? one : c.map_half[i];
-		upload = map_upload.data();
+		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 3] = c.map_half.empty() ? one : c.map_half[i];
+		arrival_data = swapped.data();
 	}
-	if (!v->set_image_resource_data(kTable, table_data.data(), kTableN, 2, kTableN * 8, INPUT_PIXEL_FORMAT::HF64)) {
-		log::warn(L"[AutoFill2] 描画：表の送信に失敗");
-		v->release_image_resource(kSrc);
+	if (!upload(kArrival, arrival_data, w, h) || !upload(kTable, table_data.data(), kTableN, kTableRows) ||
+		c.geom_half.size() != n_px * 4 || !upload(kGeom, c.geom_half.data(), w, h)) {
+		log::warn(L"[AutoFill2] 描画：T・表・形の送信に失敗");
+		release_all();
 		return false;
 	}
-	if (!v->set_image_resource_data(kArrival, upload, w, h, w * 8, INPUT_PIXEL_FORMAT::HF64)) {
-		log::warn(L"[AutoFill2] 描画：Tの送信に失敗");
-		v->release_image_resource(kSrc);
-		return false;
-	}
+
 	// render_ps.hlsl の cbuffer と同じ並び（16バイトずつ）
-	struct Params {
+	struct RenderParams {
 		float t_now, t_scale, t_vis_max;
 		int view;
-		int antialias, fill_mode, mapping, composite;
+		int antialias, fill_mode, mapping, band_count;
 		float color[4];
 		float now_sec, duration, sec_scale, t_min;
 		float edge_blur;
-		int table_n, grad_n, unused;
-	} params{};
-	static_assert(sizeof(Params) == 80, "constant buffer size");
-	params.t_now = static_cast<float>(t_now);
-	params.t_scale = c.packed.scale;
-	params.t_vis_max = c.visible_t_max;
-	params.view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : s.view == ui::kViewBorders ? 4 : 0;
-	params.antialias = s.antialias ? 1 : 0;
-	params.fill_mode = s.fill_mode;
-	params.mapping = s.mapping;
-	params.composite = s.composite;
-	params.color[0] = s.fill_color.r / 255.0f;
-	params.color[1] = s.fill_color.g / 255.0f;
-	params.color[2] = s.fill_color.b / 255.0f;
-	params.color[3] = s.fill_color.a / 255.0f;
-	params.now_sec = static_cast<float>(now_sec);
-	params.duration = static_cast<float>(s.duration);
-	params.sec_scale = sec_table.sec_scale;
-	params.t_min = c.visible_t_min;
-	params.edge_blur = static_cast<float>(s.edge_blur);
-	params.table_n = kTableN;
-	params.grad_n = kGradN;
-	LPCWSTR resources[] = { kSrc, kArrival, kTable };
-	const bool ok = v->exec_pixelshader_data(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", resources, 3, &params,
-											 static_cast<int>(sizeof(params)), nullptr, nullptr);
-	if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗");
-	v->release_image_resource(kSrc);
-	v->release_image_resource(kArrival);
-	v->release_image_resource(kTable);
-	return ok;
+		int table_n, grad_n, grad_row;
+		float grow, displace, displace_size;
+		uint32_t seed;
+		int keep_shape, unused[3];
+		float bands[kMaxBands][4];
+	};
+	static_assert(sizeof(RenderParams) == 112 + kMaxBands * 16, "constant buffer size");
+	auto render_params = [&](int k, int view) {
+		const auto& f = s.fills[k];
+		RenderParams rp{};
+		rp.t_now = static_cast<float>(t_now);
+		rp.t_scale = c.packed.scale;
+		rp.t_vis_max = c.visible_t_max;
+		rp.view = view;
+		rp.antialias = s.antialias ? 1 : 0;
+		rp.fill_mode = f.mode;
+		rp.mapping = f.mapping;
+		const auto bands = make_bands(now_sec, f.start, f.end, f.repeat, f.duration, t_of_sec);
+		rp.band_count = static_cast<int>(bands.size());
+		for (size_t i = 0; i < bands.size(); i++) {
+			rp.bands[i][0] = bands[i].t_start;
+			rp.bands[i][1] = bands[i].t_end;
+		}
+		rp.color[0] = f.color.r / 255.0f;
+		rp.color[1] = f.color.g / 255.0f;
+		rp.color[2] = f.color.b / 255.0f;
+		rp.color[3] = f.color.a / 255.0f;
+		rp.now_sec = static_cast<float>(now_sec);
+		rp.duration = static_cast<float>(f.duration);
+		rp.sec_scale = sec_table.sec_scale;
+		rp.t_min = c.visible_t_min;
+		rp.edge_blur = static_cast<float>(s.edge_blur);
+		rp.table_n = kTableN;
+		rp.grad_n = kGradN;
+		rp.grad_row = 1 + k;
+		rp.grow = static_cast<float>(f.grow);
+		rp.displace = static_cast<float>(f.displace);
+		rp.displace_size = static_cast<float>(f.displace_size);
+		rp.seed = f.seed;
+		rp.keep_shape = f.keep_shape ? 1 : 0;
+		return rp;
+	};
+	LPCWSTR render_res[] = { kSrc, kArrival, kTable, kGeom };
+	auto run = [&](const BYTE* code, int size, LPCWSTR target, LPCWSTR* res, int n, void* params, int params_size, const wchar_t* what) {
+		const bool ok = v->exec_pixelshader_data(code, size, target, res, n, params, params_size, nullptr, nullptr);
+		if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗（%ls）", what);
+		return ok;
+	};
+
+	// 確認表示：塗り1の設定で1回だけ描く
+	if (s.view != ui::kViewResult) {
+		const int view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 4;
+		RenderParams rp = render_params(0, view);
+		const bool ok = run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", render_res, 4, &rp, static_cast<int>(sizeof(rp)), L"確認表示");
+		release_all();
+		return ok;
+	}
+
+	// 順序の小さい方から（同じなら塗りの番号順）
+	std::vector<int> order;
+	for (int k = 0; k < s.fill_count; k++) order.push_back(k);
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.fills[a].order < s.fills[b].order; });
+
+	if (!copy_object(kLayer) || !copy_object(kTmp) || !copy_object(kAcc[0]) || !copy_object(kAcc[1])) {
+		log::warn(L"[AutoFill2] 描画：作業用の画像を作れない");
+		release_all();
+		return false;
+	}
+	struct BlurParams {
+		int dir[2];
+		float sigma, stride;
+		int taps, keep_shape, unused[2];
+	};
+	static_assert(sizeof(BlurParams) == 32, "constant buffer size");
+	struct CompositeParams {
+		int mode;
+		float opacity;
+		int first, unused;
+	};
+	static_assert(sizeof(CompositeParams) == 16, "constant buffer size");
+	bool ok = true;
+	int cur = 0;  // 今の重ねが入っている kAcc の番号
+	bool first = true;
+	for (int k : order) {
+		const auto& f = s.fills[k];
+		RenderParams rp = render_params(k, 0);
+		ok = ok && run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 4, &rp, static_cast<int>(sizeof(rp)), L"塗り");
+		if (ok && f.blur > 0.0) {
+			// 半径 = ぼかし（3σ）。大きいときは片側64個に間引く
+			BlurParams bp{};
+			bp.sigma = static_cast<float>(f.blur / 3.0);
+			bp.taps = std::clamp(static_cast<int>(std::ceil(f.blur)), 1, 64);
+			bp.stride = static_cast<float>(f.blur / bp.taps);
+			bp.keep_shape = f.keep_shape ? 1 : 0;
+			LPCWSTR r0[] = { kLayer, kSrc };
+			bp.dir[0] = 1;
+			bp.dir[1] = 0;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（横）");
+			LPCWSTR r1[] = { kTmp, kSrc };
+			bp.dir[0] = 0;
+			bp.dir[1] = 1;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（縦）");
+		}
+		CompositeParams cp{ f.blend, static_cast<float>(f.opacity), first ? 1 : 0, 0 };
+		LPCWSTR r2[] = { kAcc[cur], kLayer };
+		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"合成");
+		cur = 1 - cur;
+		first = false;
+		if (!ok) break;
+	}
+	struct FinalParams {
+		int composite, has_fill, preview;
+		float max_grow;
+	} fp{ s.composite, ok ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
+	static_assert(sizeof(FinalParams) == 16, "constant buffer size");
+	LPCWSTR r3[] = { kAcc[cur], kSrc, kArrival, kGeom };
+	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
+	release_all();
+	return ok && ok2;
 }
 
 } // namespace af2::engine

@@ -80,6 +80,75 @@ float front_cover(float t_now, float t, float f, bool antialias, float edge_blur
 	return t <= t_now ? 1.0f : 0.0f;
 }
 
+std::vector<Band> make_bands(double now_sec, double start_pct, double end_pct, int repeat, double duration,
+							 const std::function<double(double)>& t_of_sec) {
+	std::vector<Band> bands;
+	const double d = std::max(duration, 1e-4);
+	repeat = std::clamp(repeat, 1, kMaxBands);
+	for (int k = 0; k < repeat; k++) {
+		const double s0 = start_pct / 100.0 * d + k * d;
+		Band b;
+		b.t_start = static_cast<float>(t_of_sec(now_sec - s0));
+		b.t_end = end_pct > 0.0 ? static_cast<float>(t_of_sec(now_sec - (end_pct / 100.0 * d + k * d))) : -1e30f;
+		bands.push_back(b);
+	}
+	return bands;
+}
+
+namespace {
+float edge(float px, bool antialias, float edge_blur) {
+	if (edge_blur > 0.0f) return std::clamp(px / edge_blur + 0.5f, 0.0f, 1.0f);
+	if (antialias) return std::clamp(px + 0.5f, 0.0f, 1.0f);
+	return px >= 0.0f ? 1.0f : 0.0f;
+}
+} // namespace
+
+float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur) {
+	float c = 0.0f;
+	for (const auto& b : bands) {
+		const float front = edge((b.t_start - t) * f + grow, antialias, edge_blur);
+		const float back = b.t_end > -1e29f ? edge((b.t_end - t) * f - grow, antialias, edge_blur) : 0.0f;
+		c = std::max(c, front * (1.0f - back));
+	}
+	return c;
+}
+
+namespace {
+float blend_channel(Blend mode, float cb, float cs) {	// cb = 下、cs = 上（アルファで割った値）
+	switch (mode) {
+	case Blend::Add: return std::min(cb + cs, 1.0f);
+	case Blend::Sub: return std::max(cb - cs, 0.0f);
+	case Blend::Mul: return cb * cs;
+	case Blend::Screen: return cb + cs - cb * cs;
+	case Blend::Overlay: return cb <= 0.5f ? 2.0f * cb * cs : 1.0f - 2.0f * (1.0f - cb) * (1.0f - cs);
+	case Blend::Lighten: return std::max(cb, cs);
+	case Blend::Darken: return std::min(cb, cs);
+	case Blend::Diff: return std::abs(cb - cs);
+	default: return cs;
+	}
+}
+} // namespace
+
+Rgba blend(const Rgba& acc, const Rgba& layer, Blend mode, float opacity) {
+	const float o = std::clamp(opacity, 0.0f, 1.0f);
+	const Rgba l{ layer.r * o, layer.g * o, layer.b * o, layer.a * o };
+	if (mode == Blend::Silhouette) return Rgba{ acc.r * (1 - l.a), acc.g * (1 - l.a), acc.b * (1 - l.a), acc.a * (1 - l.a) };
+	if (mode == Blend::Stencil) {
+		// ステンシル：下を上の形の中だけ残す（不透明度0なら下はそのまま）
+		const float k = 1.0f - o + layer.a * o;
+		return Rgba{ acc.r * k, acc.g * k, acc.b * k, acc.a * k };
+	}
+	if (mode == Blend::Normal) return Rgba{ l.r + acc.r * (1 - l.a), l.g + acc.g * (1 - l.a), l.b + acc.b * (1 - l.a), l.a + acc.a * (1 - l.a) };
+	// 分けられる合成：結果 =（1 − 上a）× 下 +（1 − 下a）× 上 + 上a × 下a × B(下, 上)
+	auto un = [](float c, float a) { return a > 1e-6f ? c / a : 0.0f; };
+	const float ab = acc.a, as = l.a;
+	auto mix = [&](float cbp, float csp) {
+		const float b = blend_channel(mode, un(cbp, ab), un(csp, as));
+		return (1 - as) * cbp + (1 - ab) * csp + as * ab * b;
+	};
+	return Rgba{ mix(acc.r, l.r), mix(acc.g, l.g), mix(acc.b, l.b), as + ab * (1 - as) };
+}
+
 void split_half(float u, uint16_t& hi, uint16_t& lo) {
 	hi = float_to_half(u);
 	lo = float_to_half((u - half_to_float(hi)) * kLoScale);
