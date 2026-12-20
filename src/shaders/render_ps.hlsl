@@ -98,8 +98,9 @@ float4 fill_color(float4 c, float T, float al, int2 q, int w, int h) {
 		uint ulw, ulh;
 		fill_layer.GetDimensions(ulw, ulh);
 		int2 ls = int2(int(ulw), int(ulh));
-		int2 lp = q + ls / 2 - int2(w, h) / 2;
-		if (tile != 0) lp = ((lp % ls) + ls) % ls;
+		// 半分は uint のシフトで出す（int の割り算は fxc が警告→エラーにする）
+		int2 lp = q + int2(int(ulw >> 1), int(ulh >> 1)) - int2(int(uint(w) >> 1), int(uint(h) >> 1));
+		if (tile != 0) lp -= ls * int2(floor(float2(lp) / float2(ls)));
 		else if (any(lp < 0) || any(lp >= ls)) return float4(0, 0, 0, 0);
 		return fill_layer.Load(int3(lp, 0)) * al;
 	}
