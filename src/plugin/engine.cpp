@@ -22,6 +22,7 @@
 #include "core/half.h"
 #include "core/hash.h"
 #include "core/image.h"
+#include "core/loop_time.h"
 #include "core/parallel.h"
 #include "core/pipeline.h"
 #include "core/speed_table.h"
@@ -80,6 +81,11 @@ struct Settings {
 	double value_duration = 2.0, value_contrast = 100.0;
 	bool value_invert = false;
 	bool reverse = false;
+	int loop = ui::kLoopNone;  // ループ（S10）
+	double loop_period = 2.0;
+	// 輪郭を先に（S10）
+	bool outline_first = false;
+	double outline_width = 6.0, outline_inner = 1.0;
 	double border = 1.0;  // 0〜1
 	// 速度マップ
 	double map_influence = 100.0;
@@ -115,6 +121,7 @@ struct Settings {
 	// 先端のゆらぎ（S9）
 	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
 	uint32_t wobble_seed = 0;
+	TipStyle tip;  // 先端の網点（S10）
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -150,6 +157,11 @@ Settings read_settings() {
 	s.value_contrast = std::max(ui.value_contrast->value, 0.0);
 	s.value_invert = ui.value_invert->value;
 	s.reverse = ui.reverse->value;
+	s.loop = ui.loop->value;
+	s.loop_period = std::max(ui.loop_period->value, 0.01);
+	s.outline_first = ui.outline_first->value;
+	s.outline_width = std::max(ui.outline_width->value, 1.0);
+	s.outline_inner = std::clamp(ui.outline_inner->value / 100.0, 0.0, 1.0);
 	s.border = ui.border_strength->value / 100.0;
 	s.map_influence = ui.map_influence->value;
 	s.map_border = ui.map_border->value;
@@ -228,6 +240,10 @@ Settings read_settings() {
 	s.wobble_size = std::max(ui.wobble_size->value, 1.0);
 	s.wobble_speed = std::max(ui.wobble_speed->value, 0.0);
 	s.wobble_seed = static_cast<uint32_t>(std::lround(std::max(ui.wobble_seed->value, 0.0)));
+	s.tip.width = static_cast<float>(std::max(ui.tip_width->value, 0.0));
+	s.tip.size = static_cast<float>(std::max(ui.tip_size->value, 1.0));
+	s.tip.angle_deg = static_cast<float>(ui.tip_angle->value);
+	s.tip.pattern = static_cast<TipPattern>(std::clamp(ui.tip_pattern->value, 0, 2));
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	s.resolution = ui.resolution->value;
@@ -589,6 +605,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 	hf.add(s.wall_mode);
 	if (s.wall_mode != ui::kWallNone) hf.add(s.wall_threshold);
 	if (s.map_image || s.wall_mode != ui::kWallNone) hf.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));
+	// 輪郭を先に（S10）：帯は形の結果、中の開始は始点から先の結果
+	hf.add(s.outline_first);
+	if (s.outline_first) {
+		hf.add(s.outline_width);
+		hs.add(s.outline_inner);
+	}
 	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
 	double max_grow = 0.0;
 	for (int k = 0; k < s.fill_count; k++)
@@ -703,6 +725,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 			in.value_contrast = s.value_contrast;
 			in.value_invert = s.value_invert;
 		}
+		in.outline_first = s.outline_first;
+		in.outline_width = s.outline_width;
+		in.outline_inner = s.outline_inner;
 		in.edge_mode = s.edge_kind == ui::kEdgeOutline ? EdgeMode::Outline : EdgeMode::Direction;
 		in.edge_angle = s.edge_angle;
 		// 形だけで決まる入力（色の速度マップ・線画の線）は、形を使い回すときは作らない（線は field に残してある）
@@ -782,10 +807,13 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const double delay_sec = rank * s.char_delay;
 	// 逆再生（S9）：オブジェクトの最後から読む（最後のフレームの絵が最初に出て、塗られた逆の順に消える）
 	const double frame_now = s.reverse ? std::max(obj->frame_total - 1, 0) - obj->frame : obj->frame;
+	// ループ（S10）：遅延を引いたあとの秒を、周期で繰り返す（往復は行って戻る）。始まる前（負）はそのまま
+	auto looped = [&](double sec) { return loop_time(sec, s.loop, s.loop_period); };
+	const bool remapped = s.reverse || s.loop != ui::kLoopNone;	 // オブジェクトのフレームと読む時刻が違う
 	if (s.drive == ui::kDriveSpeed) {
-		const double frame = frame_now - delay_sec * table.fps();
-		t_now = table.t_at_frame(frame);
-		now_sec = frame / std::max(table.fps(), 1e-6);
+		const double fps = std::max(table.fps(), 1e-6);
+		now_sec = looped(frame_now / fps - delay_sec);
+		t_now = table.t_at_frame(now_sec * fps);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
 	} else if (const ProgressTimeline* tl = progress_timeline(v, d, s)) {
 		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
@@ -795,9 +823,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// そのときは表の中で今の進行度と同じ値になる、いちばん近い時刻を今とする（パーツごとに毎フレーム同じ答えになる）
 		double base_sec = frame_now / fps_of(v);
 		double matched = 0.0;
-		if (!s.reverse && tl->sec_matching(s.progress, base_sec, matched)) base_sec = matched;
-		now_sec = base_sec - delay_sec;
-		if (delay_sec <= 0.0 && !s.reverse) {
+		if (!remapped && tl->sec_matching(s.progress, base_sec, matched)) base_sec = matched;
+		now_sec = looped(base_sec - delay_sec);
+		if (delay_sec <= 0.0 && !remapped) {
 			// 遅延がなければ、今の t は「今の進行度」そのもの（表の誤差を入れない）
 			t_now = s.progress >= 100.0 ? ProgressTimeline::kFull : std::clamp(s.progress, 0.0, 100.0) / 100.0 * vmax;
 		} else {
@@ -809,10 +837,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// 進行度が動かないとき（キーフレームなし）や読めないとき：t を「速度」欄の値で秒に直す（前の動き）
 		// オブジェクト毎の遅延：遅延の分だけ前のフレームで進行度を読む。読めなければ今の t から遅延の分を引く
 		double progress = s.progress, shift_t = 0.0;
-		if (delay_sec > 0.0 || s.reverse) {
+		if (delay_sec > 0.0 || remapped) {
 			double p = 0.0;
-			if (track_at(v, d, kProgressItem, s.progress, frame_now - delay_sec * fps_of(v), p)) {
-				progress = frame_now - delay_sec * fps_of(v) < 0.0 ? 0.0 : p;
+			const double frame_read = looped(frame_now / fps_of(v) - delay_sec) * fps_of(v);
+			if (track_at(v, d, kProgressItem, s.progress, frame_read, p)) {
+				progress = frame_read < 0.0 ? 0.0 : p;
 			} else {
 				shift_t = delay_sec * progress_speed;
 			}
@@ -924,10 +953,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int keep_shape;
 		float wob_amp, wob_size, wob_time;
 		uint32_t wob_seed;
-		int tile, unused[2];
+		int tile, tip_pattern, unused;
+		float tip_width, tip_size, tip_cos, tip_sin;
 		float bands[kMaxBands][4];
 	};
-	static_assert(sizeof(RenderParams) == 128 + kMaxBands * 16, "constant buffer size");
+	static_assert(sizeof(RenderParams) == 144 + kMaxBands * 16, "constant buffer size");
 	auto render_params = [&](int k, int view) {
 		const auto& f = s.fills[k];
 		RenderParams rp{};
@@ -966,6 +996,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.wob_time = static_cast<float>(now_sec * s.wobble_speed);
 		rp.wob_seed = s.wobble_seed;
 		rp.tile = f.tile ? 1 : 0;
+		rp.tip_pattern = static_cast<int>(s.tip.pattern);
+		rp.tip_width = s.tip.width;
+		rp.tip_size = s.tip.size;
+		rp.tip_cos = std::cos(s.tip.angle_deg * 3.14159265f / 180.0f);
+		rp.tip_sin = std::sin(s.tip.angle_deg * 3.14159265f / 180.0f);
 		return rp;
 	};
 	// 塗り方「レイヤー」の画像（S9）。使わない塗りと読めないときは1×1の透明

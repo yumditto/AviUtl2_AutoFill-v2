@@ -30,6 +30,9 @@ enum Blend {
 };
 enum Composite { kCompositeNone = 0, kCompositeInput = 1, kCompositeSpeedMap = 2 };
 enum Resolution { kResHalf = 0, kResFull = 1, kResDouble = 2 };
+enum LoopMode { kLoopNone = 0, kLoopRepeat = 1, kLoopPingPong = 2 };
+// core/fill.h の TipPattern と同じ番号
+enum TipPatternUi { kTipDots = 0, kTipDither = 1, kTipLines = 2 };
 
 // 線ブリッジのデータ（FILTER_ITEM_DATA、16KB以下）
 struct BridgeLines {
@@ -81,6 +84,8 @@ struct Items {
 	PointItems point[kMaxPoints];
 	FILTER_ITEM_TRACK* border_strength;
 	FILTER_ITEM_CHECK* reverse;	 // 逆再生（S9）
+	FILTER_ITEM_SELECT* loop;	 // ループ（S10）
+	FILTER_ITEM_TRACK* loop_period;
 	FILTER_ITEM_SELECT* fill_count;
 	FILTER_ITEM_SELECT* view;
 
@@ -107,6 +112,10 @@ struct Items {
 	FILTER_ITEM_TRACK* value_duration;
 	FILTER_ITEM_TRACK* value_contrast;
 	FILTER_ITEM_CHECK* value_invert;
+	// 輪郭を先に（S10）
+	FILTER_ITEM_CHECK* outline_first;
+	FILTER_ITEM_TRACK* outline_width;
+	FILTER_ITEM_TRACK* outline_inner;
 
 	// 速度マップ
 	FILTER_ITEM_TRACK* map_influence;
@@ -158,6 +167,11 @@ struct Items {
 	FILTER_ITEM_TRACK* wobble_size;
 	FILTER_ITEM_TRACK* wobble_speed;
 	FILTER_ITEM_TRACK* wobble_seed;
+	// 先端の網点（S10）
+	FILTER_ITEM_TRACK* tip_width;
+	FILTER_ITEM_TRACK* tip_size;
+	FILTER_ITEM_TRACK* tip_angle;
+	FILTER_ITEM_SELECT* tip_pattern;
 
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;
@@ -191,7 +205,7 @@ struct ResetGroup {
 	LPCWSTR name = nullptr;	// グループの名前
 	std::vector<ResetItem> items;
 };
-constexpr int kMaxResetGroups = 16;
+constexpr int kMaxResetGroups = 20;
 // index 番目の「初期値に戻す」ボタンのグループ（無ければ nullptr）
 const ResetGroup* reset_group(int index);
 

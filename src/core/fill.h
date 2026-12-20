@@ -46,8 +46,21 @@ constexpr int kMaxBands = 50;
 std::vector<Band> make_bands(double now_sec, double start_pct, double end_pct, int repeat, double duration,
 							 const std::function<double(double)>& t_of_sec);
 
-// 帯の被覆率（帯の和）。grow（px）> 0 で帯を太らせ、< 0 で細らせる
-float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur);
+// 先端の網点（S10）。先端から width px の間を、模様でだんだん埋める（先端 = 0、width より後ろ = 全部）
+enum class TipPattern { Dots = 0, Dither = 1, Lines = 2 };
+struct TipStyle {
+	float width = 0.0f;		 // 0 なら使わない
+	float size = 10.0f;		 // 模様の1つの大きさ（px）
+	float angle_deg = 45.0f;  // 網点・線の向き
+	TipPattern pattern = TipPattern::Dots;
+};
+// c（0〜1：埋める割合）の所の被覆率。x・y は画像の中心からの位置（ピクセルの中心）
+float tip_pattern_cover(float c, float x, float y, const TipStyle& tip, bool antialias);
+
+// 帯の被覆率（帯の和）。grow（px）> 0 で帯を太らせ、< 0 で細らせる。
+// tip があれば、帯の先端を網点にする（x・y は tip_pattern_cover と同じ）
+float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur,
+				 const TipStyle* tip = nullptr, float x = 0.0f, float y = 0.0f);
 
 // 合成モード（ui::Blend と同じ番号）。色は乗算済み（r,g,b ≦ a）
 enum class Blend { Normal = 0, Add, Sub, Mul, Screen, Overlay, Lighten, Darken, Diff, Silhouette, Stencil };

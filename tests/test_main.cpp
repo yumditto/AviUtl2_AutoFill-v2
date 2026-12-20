@@ -23,6 +23,7 @@
 #include "core/noise.h"
 #include "core/parallel.h"
 #include "core/pipeline.h"
+#include "core/loop_time.h"
 #include "core/progress_timeline.h"
 #include "core/resample.h"
 #include "core/seeds.h"
@@ -844,6 +845,73 @@ TEST(parallel_for_rethrows) {
 	CHECK(caught);
 	CHECK(af2::threads_for_pixels(110 * 193) == 1);	// 個別オブジェクトのパーツの大きさ
 	CHECK(af2::threads_for_pixels(3840LL * 2160) >= 1);
+}
+
+// S10：ループ再生の時刻
+TEST(loop_time_repeat_and_pingpong) {
+	CHECK(af2::loop_time(3.5, 0, 2.0) == 3.5);
+	CHECK(std::abs(af2::loop_time(3.5, 1, 2.0) - 1.5) < 1e-9);
+	CHECK(std::abs(af2::loop_time(2.5, 2, 2.0) - 1.5) < 1e-9);	 // 戻り道
+	CHECK(std::abs(af2::loop_time(4.5, 2, 2.0) - 0.5) < 1e-9);	 // 2周目の行き
+	CHECK(af2::loop_time(-0.3, 1, 2.0) == -0.3);				 // 始まる前はそのまま
+}
+
+// S10：先端の網点。平均の被覆率はほぼ c、両端は 0 と 1
+TEST(tip_pattern_average) {
+	for (int k = 0; k < 3; k++) {
+		af2::TipStyle tip;
+		tip.width = 20.0f;
+		tip.size = 8.0f;
+		tip.pattern = static_cast<af2::TipPattern>(k);
+		CHECK(af2::tip_pattern_cover(0.0f, 3.0f, 4.0f, tip, true) == 0.0f);
+		CHECK(af2::tip_pattern_cover(1.0f, 3.0f, 4.0f, tip, true) == 1.0f);
+		for (float c : { 0.25f, 0.5f, 0.75f }) {
+			double sum = 0.0;
+			const int n = 64;
+			for (int y = 0; y < n; y++)
+				for (int x = 0; x < n; x++) sum += af2::tip_pattern_cover(c, x + 0.5f, y + 0.5f, tip, true);
+			const double avg = sum / (n * n);
+			CHECK(std::abs(avg - c) < 0.12);
+		}
+	}
+	// 帯の先端：先端より前は0、幅より後ろは1
+	af2::TipStyle tip;
+	tip.width = 10.0f;
+	std::vector<af2::Band> bands{ af2::Band{ 50.0f, -1e30f } };
+	CHECK(af2::band_cover(55.0f, 1.0f, 0.0f, bands, true, 0.0f, &tip, 0.0f, 0.0f) == 0.0f);
+	CHECK(af2::band_cover(30.0f, 1.0f, 0.0f, bands, true, 0.0f, &tip, 0.0f, 0.0f) == 1.0f);
+}
+
+// S10：輪郭を先に。帯（縁）が先に全部塗られ、中はそのあと
+TEST(outline_first_band_then_inside) {
+	const int w = 60, h = 40;
+	af2::ImageF alpha(w, h, 0.0f);
+	for (int y = 5; y < 35; y++)
+		for (int x = 5; x < 55; x++) alpha.at(x, y) = 1.0f;
+	af2::ArrivalInput in;
+	in.alpha = alpha;
+	in.border = 1.0;
+	in.need_geom = false;
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 30.5, 20.5, 1.0, 0.0 });  // 真ん中の点は、帯の近い所へ動く
+	in.outline_first = true;
+	in.outline_width = 3.0;
+	in.outline_inner = 1.0;
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 1);
+	auto t_at = [&](int x, int y) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(y * w + x)); };
+	float band_max = 0.0f;
+	for (int y = 5; y < 35; y++)
+		for (int x = 5; x < 55; x++)
+			if (x < 8 || x >= 52 || y < 8 || y >= 32) band_max = std::max(band_max, t_at(x, y));
+	CHECK(band_max > 0.0f && band_max < af2::kNever);
+	CHECK(t_at(30, 20) > band_max);	 // 中は帯が全部塗られてから
+	CHECK(t_at(30, 20) < af2::kNever);
+	// 中の開始 0：中は帯のすぐ後ろから始まる（中心は帯の最大より早い）
+	in.outline_inner = 0.0;
+	af2::compute_arrival(in, field, out, 1);
+	CHECK(t_at(30, 20) < band_max);
 }
 
 TEST(blend_modes) {

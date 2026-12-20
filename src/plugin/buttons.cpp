@@ -281,10 +281,25 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.track(u.blur, f.blur);
 		w.track(u.displace, f.displace);
 		w.track(u.displace_size, f.displace_size);
+		w.check(u.keep_shape, f.keep_shape);
 		w.select(u.order, k + 1);
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
+	// 塗り以外の見た目（S10）。プリセットで使わない物は初期値に戻す
+	const auto& l = p.look;
+	w.track(ui.wobble_amount, l.wobble_amount);
+	w.track(ui.wobble_size, l.wobble_size);
+	w.track(ui.wobble_speed, l.wobble_speed);
+	w.track(ui.tip_width, l.tip_width);
+	w.track(ui.tip_size, l.tip_size);
+	w.track(ui.tip_angle, l.tip_angle);
+	w.select(ui.tip_pattern, l.tip_pattern);
+	w.check(ui.outline_first, l.outline_first);
+	w.track(ui.outline_width, l.outline_width);
+	w.track(ui.outline_inner, l.outline_inner);
+	w.select(ui.loop, l.loop);
+	w.track(ui.loop_period, l.loop_period);
 	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個", p.name, w.ok, w.failed);
 }
 

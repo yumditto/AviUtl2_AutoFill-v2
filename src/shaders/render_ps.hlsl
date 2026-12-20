@@ -42,7 +42,12 @@ cbuffer Params : register(b0) {
 	float wob_time;	  // ゆらぎの時間（秒 × 速さ）
 	uint wob_seed;	  // ゆらぎのシード
 	int tile;		  // 1 = レイヤーの画像を並べる
-	int2 unused;
+	int tip_pattern;  // 先端の網点（S10）：0 = 網点、1 = ディザ、2 = 線
+	int unused;
+	float tip_width;  // 網点にする幅（px。0 = 使わない）
+	float tip_size;	  // 模様の大きさ（px）
+	float tip_cos;	  // 模様の向き
+	float tip_sin;
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
 
@@ -72,11 +77,41 @@ float edge_of(float px) {
 	return px >= 0.0 ? 1.0 : 0.0;
 }
 
-// 帯の被覆率（帯の和）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）
-float band_cover(float T, float F, float e, float n) {
+// 先端の網点（S10）。c = 埋める割合（0〜1）、xy = 画像の中心からの位置。src/core/fill.cpp の tip_pattern_cover と同じ
+float soft_of(float px) {
+	if (antialias != 0) return saturate(px + 0.5);
+	return px >= 0.0 ? 1.0 : 0.0;
+}
+float tip_cover(float c, float2 xy) {
+	if (c <= 0.0) return 0.0;
+	if (c >= 1.0) return 1.0;
+	float size = max(tip_size, 1.0);
+	if (tip_pattern == 1) {
+		// 4×4 の組織的ディザ（大きさ px のマス）
+		// 値はビットで出す（表を使わない）：a = x ^ y、b = y として a0 b0 a1 b1 の順に並べる
+		uint cx = uint(int(floor(xy.x / size))) & 3u;
+		uint cy = uint(int(floor(xy.y / size))) & 3u;
+		uint a = cx ^ cy;
+		uint b = ((a & 1u) << 3) | ((cy & 1u) << 2) | (a & 2u) | ((cy >> 1) & 1u);
+		return c > (float(b) + 0.5) / 16.0 ? 1.0 : 0.0;
+	}
+	float u = (xy.x * tip_cos + xy.y * tip_sin) / size;
+	float v = (-xy.x * tip_sin + xy.y * tip_cos) / size;
+	float fv = v - floor(v) - 0.5;
+	if (tip_pattern == 2) return soft_of((c * 0.5 - abs(fv)) * size);
+	float fu = u - floor(u) - 0.5;
+	float d = sqrt(fu * fu + fv * fv);
+	// 円の面積が c になる半径（c ≦ π/4）。その先は角（0.7071）まで直線で広げる
+	float r = c <= 0.785398 ? sqrt(c / 3.14159265) : 0.5 + (c - 0.785398) / (1.0 - 0.785398) * 0.20711;
+	return soft_of((r - d) * size);
+}
+
+// 帯の被覆率（帯の和）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
+float band_cover(float T, float F, float e, float n, float2 xy) {
 	float c = 0.0;
 	for (int k = 0; k < band_count; k++) {
-		float front = edge_of((bands[k].x - T) * F + e + n);
+		float d = (bands[k].x - T) * F + e + n;
+		float front = tip_width > 0.0 ? tip_cover(d / tip_width, xy) : edge_of(d);
 		float back = bands[k].y > -1e29 ? edge_of((bands[k].y - T) * F - e + n) : 0.0;
 		c = max(c, front * (1.0 - back));
 	}
@@ -216,6 +251,6 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		al *= saturate(-sd + grow + 0.5);	 // 縁から削る
 	}
 	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
-	float cover = band_cover(T, F, grow, wobble(float2(q) + 0.5));
+	float cover = band_cover(T, F, grow, wobble(float2(q) + 0.5), pos.xy - float2(float(w), float(h)) * 0.5);
 	return fill_color(cs, T, al, q, w, h) * cover;
 }

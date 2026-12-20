@@ -45,6 +45,8 @@ FILTER_ITEM_SELECT::ITEM g_edge_kind_list[] = { { L"一方向", kEdgeDirection }
 FILTER_ITEM_SELECT::ITEM g_wall_list[] = { { L"なし", kWallNone }, { L"暗い線", kWallDark }, { L"明るい線", kWallBright }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_char_order_list[] = { { L"前から", kOrderForward },	 { L"後ろから", kOrderBackward }, { L"ランダム", kOrderRandom },
 												 { L"中央から", kOrderFromCenter }, { L"外側から", kOrderFromOutside }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_loop_list[] = { { L"なし", kLoopNone }, { L"繰り返し", kLoopRepeat }, { L"往復", kLoopPingPong }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_tip_pattern_list[] = { { L"網点", kTipDots }, { L"ディザ", kTipDither }, { L"線", kTipLines }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }, { L"エッジ検出", kOutlineEdges }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_fill_mode_list[] = {
 	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { L"レイヤー", kFillLayer }, { nullptr, 0 } };
@@ -296,6 +298,9 @@ State* build() {
 	b.add<FILTER_ITEM_SEPARATOR>(L"共通");
 	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
 	it.reverse = b.add<FILTER_ITEM_CHECK>(L"逆再生", false);
+	it.loop = b.add<FILTER_ITEM_SELECT>(L"ループ", kLoopNone, g_loop_list);
+	it.loop_period = b.track(L"ループ::周期", 2.0, 0.1, 600.0, 0.01);
+	b.hide(L"ループ::周期", L"ループ", Op::EQUAL, kLoopNone);
 	it.view = b.add<FILTER_ITEM_SELECT>(L"表示", kViewResult, g_view_list);
 	b.reset_button();
 
@@ -340,6 +345,17 @@ State* build() {
 	it.value_duration = b.track(L"明るさ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
 	it.value_contrast = b.track(L"明るさ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
 	it.value_invert = b.add<FILTER_ITEM_CHECK>(L"明るさ始点::暗い所から", false);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 輪郭を先に（S10）：縁に沿って線が先に走り、そのあと中が埋まる
+	b.add<FILTER_ITEM_GROUP>(L"輪郭を先に", false);
+	it.outline_first = b.add<FILTER_ITEM_CHECK>(L"輪郭::オン", false);
+	it.outline_width = b.track(L"輪郭::太さ", 6.0, 1.0, 200.0, 0.1);
+	it.outline_inner = b.track(L"輪郭::中の開始", 100.0, 0.0, 100.0, 0.1);
+	b.hide(L"輪郭::太さ", L"輪郭::オン", Op::EQUAL, 0);
+	b.hide(L"輪郭::中の開始", L"輪郭::オン", Op::EQUAL, 0);
 
 	b.reset_button();
 
@@ -471,6 +487,16 @@ State* build() {
 	it.wobble_size = b.track(L"ゆらぎ::大きさ", 30.0, 1.0, 2000.0, 0.1);
 	it.wobble_speed = b.track(L"ゆらぎ::速さ", 1.0, 0.0, 100.0, 0.01);
 	it.wobble_seed = b.track(L"ゆらぎ::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端の網点（S10）：先端から「幅」の間を、網点・ディザ・線の模様でだんだん埋める
+	b.add<FILTER_ITEM_GROUP>(L"先端の網点", false);
+	it.tip_width = b.track(L"網点::幅", 0.0, 0.0, 1000.0, 0.1, L"なし");
+	it.tip_size = b.track(L"網点::大きさ", 10.0, 2.0, 200.0, 0.1);
+	it.tip_angle = b.track(L"網点::角度", 45.0, -kAngleRange, kAngleRange, 0.1);
+	it.tip_pattern = b.add<FILTER_ITEM_SELECT>(L"網点::種類", kTipDots, g_tip_pattern_list);
 
 	b.reset_button();
 

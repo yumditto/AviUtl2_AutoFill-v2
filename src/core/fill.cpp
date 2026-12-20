@@ -105,10 +105,36 @@ float edge(float px, bool antialias, float edge_blur) {
 }
 } // namespace
 
-float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur) {
+float tip_pattern_cover(float c, float x, float y, const TipStyle& tip, bool antialias) {
+	if (c <= 0.0f) return 0.0f;
+	if (c >= 1.0f) return 1.0f;
+	const float size = std::max(tip.size, 1.0f);
+	auto soft = [&](float px) { return antialias ? std::clamp(px + 0.5f, 0.0f, 1.0f) : (px >= 0.0f ? 1.0f : 0.0f); };
+	if (tip.pattern == TipPattern::Dither) {
+		// 4×4 の組織的ディザ（大きさ px のマス）
+		static const int kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+		const int cx = static_cast<int>(std::floor(x / size)) & 3, cy = static_cast<int>(std::floor(y / size)) & 3;
+		return c > (kBayer[cy * 4 + cx] + 0.5f) / 16.0f ? 1.0f : 0.0f;
+	}
+	const float a = tip.angle_deg * 3.14159265f / 180.0f;
+	const float ca = std::cos(a), sa = std::sin(a);
+	const float u = (x * ca + y * sa) / size, v = (-x * sa + y * ca) / size;
+	const float fv = v - std::floor(v) - 0.5f;
+	if (tip.pattern == TipPattern::Lines) return soft((c * 0.5f - std::fabs(fv)) * size);
+	// 網点：円の面積が c になる半径（マスに収まる c ≦ π/4 まで）。その先は角（0.7071）まで直線で広げる
+	const float fu = u - std::floor(u) - 0.5f;
+	const float d = std::sqrt(fu * fu + fv * fv);
+	const float r = c <= 0.785398f ? std::sqrt(c / 3.14159265f) : 0.5f + (c - 0.785398f) / (1.0f - 0.785398f) * 0.20711f;
+	return soft((r - d) * size);
+}
+
+float band_cover(float t, float f, float grow, const std::vector<Band>& bands, bool antialias, float edge_blur, const TipStyle* tip, float x,
+				 float y) {
+	const bool use_tip = tip && tip->width > 0.0f;
 	float c = 0.0f;
 	for (const auto& b : bands) {
-		const float front = edge((b.t_start - t) * f + grow, antialias, edge_blur);
+		const float d = (b.t_start - t) * f + grow;	 // 先端からの px（後ろが正）
+		const float front = use_tip ? tip_pattern_cover(d / tip->width, x, y, *tip, antialias) : edge(d, antialias, edge_blur);
 		const float back = b.t_end > -1e29f ? edge((b.t_end - t) * f - grow, antialias, edge_blur) : 0.0f;
 		c = std::max(c, front * (1.0f - back));
 	}
