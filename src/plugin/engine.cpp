@@ -751,8 +751,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 
 	// 順序の小さい方から（同じなら塗りの番号順）
+	// t が0以下（1フレーム目、進行度0%、文字ごとの遅延で始まる前）は何も塗らない。
+	// 始点の半径の中は T = 0 なので、そのままだと1フレーム目に点が出てしまう
+	const bool before_start = t_now <= 0.0;
 	std::vector<int> order;
-	for (int k = 0; k < s.fill_count; k++) order.push_back(k);
+	for (int k = 0; k < s.fill_count && !before_start; k++) order.push_back(k);
 	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.fills[a].order < s.fills[b].order; });
 
 	if (!copy_object(kLayer) || !copy_object(kTmp) || !copy_object(kAcc[0]) || !copy_object(kAcc[1])) {
@@ -805,7 +808,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct FinalParams {
 		int composite, has_fill, preview;
 		float max_grow;
-	} fp{ s.composite, ok ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
+	} fp{ s.composite, ok && !before_start ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
 	static_assert(sizeof(FinalParams) == 16, "constant buffer size");
 	LPCWSTR r3[] = { kAcc[cur], kSrc, kArrival, kGeom };
 	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
