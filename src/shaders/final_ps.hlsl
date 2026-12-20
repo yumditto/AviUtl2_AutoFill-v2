@@ -12,6 +12,8 @@ cbuffer Params : register(b0) {
 	int has_fill;
 	int preview;	// 1 = 元画像を薄く出す
 	float max_grow; // 形を保たない塗りの拡大の最大（px）
+	int output;		// 0 = 結果、1 = マスク（塗られた所を白）、2 = マスク（黒地）。S10
+	int3 unused;
 };
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {
@@ -28,5 +30,7 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		float halo = max_grow > 0.0 ? saturate(max_grow - geom.Load(p).r + 0.5) : 0.0;
 		o *= max(c.a, halo);
 	}
+	if (output == 1) return float4(o.a, o.a, o.a, o.a);	// 白（乗算済み）。下地・元画像を薄くは出さない
+	if (output == 2) return float4(o.a, o.a, o.a, 1.0);
 	return o + u * (1.0 - o.a);
 }

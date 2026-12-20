@@ -30,6 +30,7 @@ enum Blend {
 };
 enum Composite { kCompositeNone = 0, kCompositeInput = 1, kCompositeSpeedMap = 2 };
 enum Resolution { kResHalf = 0, kResFull = 1, kResDouble = 2 };
+enum OutputMode { kOutputResult = 0, kOutputMask = 1, kOutputMaskBlack = 2 };
 enum LoopMode { kLoopNone = 0, kLoopRepeat = 1, kLoopPingPong = 2 };
 // core/fill.h の TipPattern と同じ番号
 enum TipPatternUi { kTipDots = 0, kTipDither = 1, kTipLines = 2 };
@@ -172,11 +173,17 @@ struct Items {
 	FILTER_ITEM_TRACK* tip_size;
 	FILTER_ITEM_TRACK* tip_angle;
 	FILTER_ITEM_SELECT* tip_pattern;
+	// 先端の縁取り（S10）
+	FILTER_ITEM_TRACK* line_width;
+	FILTER_ITEM_COLOR* line_color;
+	FILTER_ITEM_TRACK* line_glow;
+	FILTER_ITEM_TRACK* line_opacity;
 
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;
 	FILTER_ITEM_TRACK* exposure;
 	FILTER_ITEM_SELECT* composite;
+	FILTER_ITEM_SELECT* output;	 // 出力（S10）：結果／マスク／マスク（黒地）
 	FILTER_ITEM_TRACK* char_delay;
 	FILTER_ITEM_SELECT* char_order;	 // 文字の順番（S9）
 	FILTER_ITEM_TRACK* char_seed;

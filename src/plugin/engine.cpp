@@ -122,6 +122,10 @@ struct Settings {
 	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
 	uint32_t wobble_seed = 0;
 	TipStyle tip;  // 先端の網点（S10）
+	// 先端の縁取り（S10）
+	double line_width = 0.0, line_glow = 0.0, line_opacity = 1.0;
+	PIXEL_RGBA line_color{ 255, 255, 255, 255 };
+	int output = ui::kOutputResult;	 // 出力（S10）
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -244,6 +248,11 @@ Settings read_settings() {
 	s.tip.size = static_cast<float>(std::max(ui.tip_size->value, 1.0));
 	s.tip.angle_deg = static_cast<float>(ui.tip_angle->value);
 	s.tip.pattern = static_cast<TipPattern>(std::clamp(ui.tip_pattern->value, 0, 2));
+	s.line_width = std::max(ui.line_width->value, 0.0);
+	s.line_color = ui.line_color->value.get_color();
+	s.line_glow = std::max(ui.line_glow->value, 0.0);
+	s.line_opacity = std::clamp(ui.line_opacity->value / 100.0, 0.0, 1.0);
+	s.output = ui.output->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	s.resolution = ui.resolution->value;
@@ -953,7 +962,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int keep_shape;
 		float wob_amp, wob_size, wob_time;
 		uint32_t wob_seed;
-		int tile, tip_pattern, unused;
+		int tile, tip_pattern;
+		float line_width;
 		float tip_width, tip_size, tip_cos, tip_sin;
 		float bands[kMaxBands][4];
 	};
@@ -1058,6 +1068,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	// 作業用の画像は、塗るときだけ作る（ぼかし用は、ぼかす塗りがあるときだけ）
 	bool any_blur = false;
 	for (int k : order) any_blur = any_blur || s.fills[k].blur > 0.0;
+	// 先端の縁取り（S10）：塗りがあり、まだ全部埋まっていないときだけ
+	const bool draw_line = !order.empty() && s.line_width > 0.0 && s.line_opacity > 0.0 && t_now < ProgressTimeline::kFull * 0.5;
+	any_blur = any_blur || (draw_line && s.line_glow > 0.0);
 	if (!order.empty() && (!copy_object(kLayer) || (any_blur && !copy_object(kTmp)) || !copy_object(kAcc[0]) || !copy_object(kAcc[1]))) {
 		log::warn(L"[AutoFill2] 描画：作業用の画像を作れない");
 		release_all();
@@ -1106,6 +1119,48 @@ bool render(FILTER_PROC_VIDEO* v) {
 		first = false;
 		if (!ok) break;
 	}
+	if (ok && draw_line) {
+		// 今の先端に幅 px の線（単色、帯は今の t だけ）。形の外には出さない。光はぼかして加算で重ねる
+		RenderParams rp = render_params(0, 0);
+		rp.fill_mode = ui::kFillColor;
+		rp.color[0] = s.line_color.r / 255.0f;
+		rp.color[1] = s.line_color.g / 255.0f;
+		rp.color[2] = s.line_color.b / 255.0f;
+		rp.color[3] = s.line_color.a / 255.0f;
+		rp.band_count = 1;
+		rp.bands[0][0] = static_cast<float>(t_now);
+		rp.bands[0][1] = -1e30f;
+		rp.grow = 0.0f;
+		rp.displace = 0.0f;
+		rp.keep_shape = 1;
+		rp.tip_width = 0.0f;
+		rp.line_width = static_cast<float>(s.line_width);
+		ok = prepare_fill_layer(0) &&
+			 run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"縁取り");
+		CompositeParams cp{ ui::kBlendNormal, static_cast<float>(s.line_opacity), 0, 0 };
+		LPCWSTR r2[] = { kAcc[cur], kLayer };
+		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"縁取り");
+		cur = 1 - cur;
+		if (ok && s.line_glow > 0.0) {
+			BlurParams bp{};
+			bp.sigma = static_cast<float>(s.line_glow / 3.0);
+			bp.taps = std::clamp(static_cast<int>(std::ceil(s.line_glow)), 1, 64);
+			bp.stride = static_cast<float>(s.line_glow / bp.taps);
+			bp.keep_shape = 0;
+			LPCWSTR b0[] = { kLayer, kSrc };
+			bp.dir[0] = 1;
+			bp.dir[1] = 0;
+			ok = run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, b0, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（横）");
+			LPCWSTR b1[] = { kTmp, kSrc };
+			bp.dir[0] = 0;
+			bp.dir[1] = 1;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, b1, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（縦）");
+			CompositeParams gp{ ui::kBlendAdd, static_cast<float>(s.line_opacity), 0, 0 };
+			LPCWSTR g2[] = { kAcc[cur], kLayer };
+			ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], g2, 2, &gp, static_cast<int>(sizeof(gp)), L"縁取りの光");
+			cur = 1 - cur;
+		}
+	}
 	if (fill_layer_made) {
 		v->release_image_resource(kFillLayer);
 		fill_layer_made = false;
@@ -1113,8 +1168,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct FinalParams {
 		int composite, has_fill, preview;
 		float max_grow;
-	} fp{ s.composite, ok && !order.empty() ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
-	static_assert(sizeof(FinalParams) == 16, "constant buffer size");
+		int output, unused[3];
+	} fp{ s.composite, ok && !order.empty() ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow), s.output, { 0, 0, 0 } };
+	static_assert(sizeof(FinalParams) == 32, "constant buffer size");
 	LPCWSTR r3[] = { order.empty() ? kSrc : kAcc[cur], kSrc, kArrival, kGeom };  // 塗りが無ければ t0 は読まない
 	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
 	release_all();

@@ -26,6 +26,8 @@ struct Look {
 	double outline_width = 6.0, outline_inner = 100.0;
 	int loop = ui::kLoopNone;
 	double loop_period = 2.0;
+	double line_width = 0.0, line_glow = 0.0, line_opacity = 100.0;
+	uint32_t line_color = 0xffffff;
 };
 
 struct Preset {

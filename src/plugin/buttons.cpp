@@ -300,6 +300,10 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.track(ui.outline_inner, l.outline_inner);
 	w.select(ui.loop, l.loop);
 	w.track(ui.loop_period, l.loop_period);
+	w.track(ui.line_width, l.line_width);
+	w.color(ui.line_color, l.line_color);
+	w.track(ui.line_glow, l.line_glow);
+	w.track(ui.line_opacity, l.line_opacity);
 	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個", p.name, w.ok, w.failed);
 }
 

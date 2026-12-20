@@ -43,7 +43,7 @@ cbuffer Params : register(b0) {
 	uint wob_seed;	  // ゆらぎのシード
 	int tile;		  // 1 = レイヤーの画像を並べる
 	int tip_pattern;  // 先端の網点（S10）：0 = 網点、1 = ディザ、2 = 線
-	int unused;
+	float line_width; // 先端の縁取り（S10）：> 0 なら帯の先端から line_width px だけを描く
 	float tip_width;  // 網点にする幅（px。0 = 使わない）
 	float tip_size;	  // 模様の大きさ（px）
 	float tip_cos;	  // 模様の向き
@@ -113,6 +113,7 @@ float band_cover(float T, float F, float e, float n, float2 xy) {
 		float d = (bands[k].x - T) * F + e + n;
 		float front = tip_width > 0.0 ? tip_cover(d / tip_width, xy) : edge_of(d);
 		float back = bands[k].y > -1e29 ? edge_of((bands[k].y - T) * F - e + n) : 0.0;
+		if (line_width > 0.0) back = edge_of(d - line_width);
 		c = max(c, front * (1.0 - back));
 	}
 	return c;

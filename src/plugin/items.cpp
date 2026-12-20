@@ -45,6 +45,8 @@ FILTER_ITEM_SELECT::ITEM g_edge_kind_list[] = { { L"一方向", kEdgeDirection }
 FILTER_ITEM_SELECT::ITEM g_wall_list[] = { { L"なし", kWallNone }, { L"暗い線", kWallDark }, { L"明るい線", kWallBright }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_char_order_list[] = { { L"前から", kOrderForward },	 { L"後ろから", kOrderBackward }, { L"ランダム", kOrderRandom },
 												 { L"中央から", kOrderFromCenter }, { L"外側から", kOrderFromOutside }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_output_list[] = {
+	{ L"結果", kOutputResult }, { L"マスク", kOutputMask }, { L"マスク（黒地）", kOutputMaskBlack }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_loop_list[] = { { L"なし", kLoopNone }, { L"繰り返し", kLoopRepeat }, { L"往復", kLoopPingPong }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_tip_pattern_list[] = { { L"網点", kTipDots }, { L"ディザ", kTipDither }, { L"線", kTipLines }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }, { L"エッジ検出", kOutlineEdges }, { nullptr, 0 } };
@@ -248,6 +250,7 @@ State* build() {
 	it.edge_blur = b.track(L"全体::縁のぼかし", 0.0, 0.0, 100.0, 0.1);
 	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
 	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
+	it.output = b.add<FILTER_ITEM_SELECT>(L"全体::出力", kOutputResult, g_output_list);
 	it.char_delay = b.track(L"全体::オブジェクト毎の遅延", 0.0, 0.0, 10.0, 0.01);
 	it.char_order = b.add<FILTER_ITEM_SELECT>(L"全体::順番", kOrderForward, g_char_order_list);
 	it.char_seed = b.track(L"順番::シード", 0.0, 0.0, kSeedMax, 1.0);
@@ -497,6 +500,16 @@ State* build() {
 	it.tip_size = b.track(L"網点::大きさ", 10.0, 2.0, 200.0, 0.1);
 	it.tip_angle = b.track(L"網点::角度", 45.0, -kAngleRange, kAngleRange, 0.1);
 	it.tip_pattern = b.add<FILTER_ITEM_SELECT>(L"網点::種類", kTipDots, g_tip_pattern_list);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端の縁取り（S10）：今の先端に、幅 px の色の線を付ける（速さで太さが変わらない）
+	b.add<FILTER_ITEM_GROUP>(L"先端の縁取り", false);
+	it.line_width = b.track(L"縁取り::幅", 0.0, 0.0, 200.0, 0.1, L"なし");
+	it.line_color = b.add<FILTER_ITEM_COLOR>(L"縁取り::色", FILTER_ITEM_COLOR::FLAG_USE_ALPHA_CHANNEL, PIXEL_RGBA(255, 255, 255, 255));
+	it.line_glow = b.track(L"縁取り::光", 0.0, 0.0, 200.0, 0.1);
+	it.line_opacity = b.track(L"縁取り::不透明度", 100.0, 0.0, 100.0, 0.1);
 
 	b.reset_button();
 

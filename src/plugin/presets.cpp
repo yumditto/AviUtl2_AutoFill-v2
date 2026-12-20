@@ -44,6 +44,13 @@ Look outline(double width, double inner) {
 	l.outline_inner = inner;
 	return l;
 }
+Look line(double width, uint32_t rgb, double glow) {
+	Look l;
+	l.line_width = width;
+	l.line_color = rgb;
+	l.line_glow = glow;
+	return l;
+}
 Look loop(int mode, double period) {
 	Look l;
 	l.loop = mode;
@@ -65,6 +72,8 @@ const Preset kPresets[] = {
 	{ L"出現：輪郭から", 1, 0.0, { original() }, outline(4.0, 100.0) },
 	{ L"出現：輪郭が光る", 2, 0.0,
 	  { original(), [] { Fill f = color(0xffffff, 0.5, 0.0, 60.0); f.blur = 3.0; f.blend = kBlendAdd; return f; }() }, outline(4.0, 100.0) },
+	{ L"出現：縁取り", 1, 0.0, { original() }, line(4.0, 0xff9020, 0.0) },
+	{ L"出現：光る縁取り", 1, 0.0, { original() }, line(3.0, 0x40d0ff, 12.0) },
 	// 波
 	{ L"波：1本", 2, 0.0, { original(), color(0x40c0ff, 1.0, 0.0, 25.0) }, {} },
 	{ L"波：3本", 2, 0.0, { original(), [] { Fill f = color(0x40c0ff, 0.6, 0.0, 30.0); f.repeat = 3; return f; }() }, {} },
