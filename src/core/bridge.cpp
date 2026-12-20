@@ -73,13 +73,13 @@ struct UnionFind {
 
 } // namespace
 
-void expand_border(ImageF& alpha, double px) {
+void expand_border(ImageF& alpha, double px, int threads) {
 	if (alpha.empty() || std::abs(px) < 1e-6) return;
 	const Image<uint8_t> mask = shape_mask(alpha);
 	ImageF d;
 	if (px > 0) {
 		// 形からの距離が px 以内を足す（1px で隣が埋まる）
-		distance_to_marked(mask, d);
+		distance_to_marked(mask, d, threads);
 		bool any = false;
 		for (uint8_t v : mask.pixels) any = any || v;
 		if (!any) return;
@@ -87,14 +87,14 @@ void expand_border(ImageF& alpha, double px) {
 			alpha.pixels[i] = std::max(alpha.pixels[i], std::clamp(static_cast<float>(px + 1.0 - d.pixels[i]), 0.0f, 1.0f));
 	} else {
 		// 外からの距離が |px| 以内を削る
-		distance_to_outside(mask, d);
+		distance_to_outside(mask, d, threads);
 		const float e = static_cast<float>(-px);
 		for (size_t i = 0; i < alpha.pixels.size(); i++)
 			alpha.pixels[i] = std::min(alpha.pixels[i], std::clamp(d.pixels[i] - e, 0.0f, 1.0f));
 	}
 }
 
-AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out) {
+AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out, int threads) {
 	AutoBridgeStats st;
 	out.clear();
 	const int w = alpha.width, h = alpha.height;
@@ -106,7 +106,7 @@ AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vect
 
 	// どの形に近いか（ボロノイ）。隣り合うピクセルの近い形が違えば、その2点を隙間の候補にする
 	Image<int32_t> nearest;
-	nearest_marked(mask, nearest);
+	nearest_marked(mask, nearest, threads);
 	struct Gap {
 		double length;
 		int a, b;

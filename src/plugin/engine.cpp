@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,8 @@
 #include "core/half.h"
 #include "core/hash.h"
 #include "core/image.h"
+#include "core/parallel.h"
+#include "core/pipeline.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
 #include "core/speed_table.h"
@@ -40,6 +43,8 @@ namespace {
 constexpr LPCWSTR kSpeedItem = L"速度";	// 速度の設定名（エイリアスファイルのキーの名称と同じと見なす）
 constexpr LPCWSTR kProgressItem = L"進行度";	// 文字ごとの遅延で、前のフレームの進行度を読む
 constexpr size_t kMaxCachePerEffect = 256;	// 個別オブジェクトの文字数の上限の目安。超えたら古い物から捨てる
+constexpr size_t kMaxCacheBytesPerEffect = size_t{ 1024 } << 20;  // 1つのエフェクトのキャッシュの上限（1GB）
+constexpr size_t kMaxCacheBytesTotal = size_t{ 2048 } << 20;	   // 全エフェクトの合計の上限（2GB。超えたら作り直したエフェクトから古い物を捨てる）
 
 // フィルタ処理中に値が書き換わらないよう、最初に写しておく
 struct PointSetting {
@@ -295,29 +300,55 @@ const SpeedTable& speed_table(FILTER_PROC_VIDEO* v, EffectData* d, const Setting
 	return d->speed.table;
 }
 
-ArrivalCache& cache_slot(EffectData* d, int index) {
-	auto& c = d->arrival[index];
+ArrivalCache& cache_slot(EffectData* d, CacheId id) {
+	auto& c = d->arrival[id];
 	c.last_used = ++d->use_counter;
-	if (d->arrival.size() > kMaxCachePerEffect) {
+	return c;
+}
+
+// 作り直したキャッシュの大きさを数え、上限を超えたら古い物から捨てる（今の物は残す）。戻り値は全エフェクトの合計バイト数
+size_t settle_cache(EffectData* d, ArrivalCache& current) {
+	const size_t bytes = (current.packed.data.size() + current.map_half.size() + current.shape_half.size() + current.bridge_half.size() +
+						  current.geom_half.size()) *
+						 sizeof(uint16_t);
+	d->set_bytes(current, bytes);
+	while (d->arrival.size() > 1 &&
+		   (d->arrival.size() > kMaxCachePerEffect || d->cache_bytes > kMaxCacheBytesPerEffect || cache_total_bytes() > kMaxCacheBytesTotal)) {
 		auto oldest = d->arrival.end();
 		for (auto it = d->arrival.begin(); it != d->arrival.end(); ++it) {
-			if (it->first == index) continue;
+			if (&it->second == &current) continue;
 			if (oldest == d->arrival.end() || it->second.last_used < oldest->second.last_used) oldest = it;
 		}
-		if (oldest != d->arrival.end()) d->arrival.erase(oldest);
+		if (oldest == d->arrival.end()) break;
+		d->set_bytes(oldest->second, 0);
+		d->arrival.erase(oldest);
 	}
-	return d->arrival[index];
+	return cache_total_bytes();
 }
 
-
-// 半径の中を始点の強さ1にする（確認表示用）
-void mark_disk(ImageF& img, double cx, double cy, double r) {
-	const int x0 = std::max(0, static_cast<int>(std::floor(cx - r))), x1 = std::min(img.width - 1, static_cast<int>(std::ceil(cx + r)));
-	const int y0 = std::max(0, static_cast<int>(std::floor(cy - r))), y1 = std::min(img.height - 1, static_cast<int>(std::ceil(cy + r)));
-	for (int y = y0; y <= y1; y++)
-		for (int x = x0; x <= x1; x++)
-			if (std::hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) img.at(x, y) = 1.0f;
+// ログ用：UTF-8 → ワイド文字（日本語の段階名）
+std::wstring to_wide(const std::string& s) {
+	std::wstring out;
+	for (size_t i = 0; i < s.size();) {
+		const unsigned char c = static_cast<unsigned char>(s[i]);
+		uint32_t cp = c;
+		int len = 1;
+		if (c >= 0xf0) { cp = c & 0x07; len = 4; }
+		else if (c >= 0xe0) { cp = c & 0x0f; len = 3; }
+		else if (c >= 0xc0) { cp = c & 0x1f; len = 2; }
+		for (int k = 1; k < len && i + k < s.size(); k++) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3f);
+		i += static_cast<size_t>(len);
+		if (cp >= 0x10000) {
+			cp -= 0x10000;
+			out += static_cast<wchar_t>(0xd800 + (cp >> 10));
+			out += static_cast<wchar_t>(0xdc00 + (cp & 0x3ff));
+		} else {
+			out += static_cast<wchar_t>(cp);
+		}
+	}
+	return out;
 }
+
 
 // 別レイヤーの画像を読む。値はアルファ、または輝度×アルファ（0〜1）
 // layer は画面に出ているレイヤー番号（1始まり）。"layer:N" の N は0始まりなので1を引く（docs/05 #12）
@@ -448,7 +479,18 @@ bool render(FILTER_PROC_VIDEO* v) {
 	double max_grow = 0.0;
 	for (int k = 0; k < s.fill_count; k++)
 		if (!s.fills[k].keep_shape) max_grow = std::max(max_grow, s.fills[k].grow);
-	hs.add(max_grow > 0.0);
+	// 延ばす距離は段階にする（拡大を動かしても、毎フレーム作り直さないように）：16, 32, 64, … px
+	double extend_px = 0.0;
+	if (max_grow > 0.0) {
+		extend_px = 16.0;
+		while (extend_px < max_grow + 2.0) extend_px *= 2.0;
+	}
+	hs.add(extend_px);
+	// 形の距離は、拡大縮小を使う塗りがあるときだけ作って送る
+	bool need_geom = extend_px > 0.0;
+	for (int k = 0; k < s.fill_count; k++)
+		if (s.fills[k].grow < 0.0) need_geom = true;
+	hs.add(need_geom);
 	// 境界とブリッジ
 	hs.add(s.border_expand);
 	hs.add(s.bridge_auto);
@@ -484,125 +526,85 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 	const uint64_t key = hs.value();
 
-	ArrivalCache& c = cache_slot(d, v->object->index);
+	ArrivalCache& c = cache_slot(d, CacheId{ v->object->id, v->object->index });
 	if (!c.valid || c.key != key || c.width != w || c.height != h) {
 		const auto start = std::chrono::steady_clock::now();
-		ImageF alpha(w, h), speed, t, initial, strength;
-		for (size_t i = 0; i < alpha8.size(); i++) alpha.pixels[i] = alpha8[i] / 255.0f;
-		// 境界の拡張 → 橋（自動・線・レイヤー）。橋は A に足すだけで、見た目には出ない
-		ImageF shape = alpha;
-		expand_border(shape, s.border_expand);
-		ImageF bridge(w, h, 0.0f);
-		AutoBridgeStats bs{};
-		if (s.bridge_auto) {
-			std::vector<Segment> segs;
-			bs = auto_bridges(shape, s.bridge_max_distance, segs);
-			draw_segments(segs, s.bridge_thickness, bridge);
-		}
-		if (s.bridge_lines && s.line_count > 0) {
-			std::vector<Segment> segs;
-			for (int i = 0; i < s.line_count; i++) {
-				const auto& l = s.lines[i];
-				segs.push_back(Segment{ l.x0 + w * 0.5, l.y0 + h * 0.5, l.x1 + w * 0.5, l.y1 + h * 0.5 });
-			}
-			draw_segments(segs, s.bridge_thickness, bridge);
-		}
-		if (!bridge_layer_value.empty()) {
-			ImageF placed;
-			place_centered(w, h, bridge_layer_value, placed);
-			add_bridge(bridge, placed);
-		}
-		ImageF reach = shape;  // 塗りが通れる所
-		add_bridge(reach, bridge);
-		speed_from_alpha(reach, s.border, speed);
-		c.shape_half.resize(shape.pixels.size());
-		c.bridge_half.resize(bridge.pixels.size());
-		for (size_t i = 0; i < shape.pixels.size(); i++) {
-			c.shape_half[i] = float_to_half(std::clamp(shape.pixels[i], 0.0f, 1.0f));
-			c.bridge_half[i] = float_to_half(std::clamp(bridge.pixels[i], 0.0f, 1.0f));
-		}
-		// 速度マップ：オンにした種類を掛け合わせて F に掛ける
-		ImageF m, map;
-		if (s.map_border) {
-			border_slow_map(shape, s.border_slow, map);
-			multiply_into(m, map);
-		}
+		ArrivalInput in;
+		in.alpha = ImageF(w, h);
+		for (size_t i = 0; i < alpha8.size(); i++) in.alpha.pixels[i] = alpha8[i] / 255.0f;
 		if (s.map_flow) {
-			ImageF luma(w, h);
+			in.luma = ImageF(w, h);
 			for (size_t i = 0; i < pixels.size(); i++) {
 				const auto& p = pixels[i];
-				luma.pixels[i] = (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * (p.a / 255.0f);
-			}
-			flow_map(shape, luma, s.flow, map);
-			multiply_into(m, map);
-		}
-		if (s.map_turbulence) {
-			turbulence_map(w, h, s.turbulence, map);
-			multiply_into(m, map);
-		}
-		if (!map_layer_value.empty()) {
-			layer_map(w, h, map_layer_value, map);
-			multiply_into(m, map);
-		}
-		apply_speed_map(speed, m, s.map_influence);
-		c.map_half.clear();
-		if (!m.empty()) {
-			c.map_half.resize(m.pixels.size());
-			for (size_t i = 0; i < m.pixels.size(); i++) c.map_half[i] = float_to_half(std::clamp(m.pixels[i], 0.0f, 1.0f));
-		}
-		std::vector<Source> sources;
-		int moved = 0;
-		if (s.source == ui::kSourcePoints) {
-			strength = ImageF(w, h, 0.0f);
-			for (int k = 0; k < s.point_count; k++) {
-				const auto& p = s.points[k];
-				Source src{ p.x + w * 0.5, p.y + h * 0.5, p.radius, sec_to_t(p.delay) };
-				if (snap_to_opaque(reach, src.x, src.y)) moved++;
-				sources.push_back(src);
-				mark_disk(strength, src.x, src.y, std::max(p.radius, 1.0));
-			}
-		} else if (s.source == ui::kSourceNoise) {
-			noise_seeds(w, h, s.noise, sec_to_t, initial, strength);
-		} else if (!layer_value.empty()) {
-			layer_seeds(w, h, layer_value, initial, strength);
-		}
-		const FmmStats st = fast_marching(speed, sources, t, initial.empty() ? nullptr : &initial);
-		pack_arrival(t, speed, c.packed, &strength);
-		c.visible_t_max = visible_t_max(alpha, t);
-		c.visible_t_min = visible_t_min(alpha, t);
-		// 形の符号つき距離と、近い形のピクセルへのずれ（塗りの拡大縮小）
-		{
-			ImageF sd;
-			Image<int16_t> gx, gy;
-			shape_geometry(alpha, sd, gx, gy);
-			// 拡大する塗りがあるときだけ、形の外の T を延ばす（FMMをもう1回。A = 延ばした T − 近い形のピクセルの T）
-			ImageF ext;
-			if (max_grow > 0.0) extend_outside(alpha, t, ext);
-			c.geom_half.resize(sd.pixels.size() * 4);
-			for (int y = 0; y < h; y++) {
-				for (int x = 0; x < w; x++) {
-					const size_t i = sd.index(x, y);
-					c.geom_half[i * 4 + 0] = float_to_half(sd.pixels[i]);
-					c.geom_half[i * 4 + 1] = float_to_half(gx.pixels[i]);
-					c.geom_half[i * 4 + 2] = float_to_half(gy.pixels[i]);
-					float delta = 0.0f;
-					if (!ext.empty() && sd.pixels[i] > 0.0f && sd.pixels[i] < kNoShape) {
-						const size_t j = sd.index(std::clamp(x + gx.pixels[i], 0, w - 1), std::clamp(y + gy.pixels[i], 0, h - 1));
-						if (ext.pixels[i] != kNever && t.pixels[j] != kNever) delta = std::max(ext.pixels[i] - t.pixels[j], 0.0f);
-					}
-					c.geom_half[i * 4 + 3] = float_to_half(delta);
-				}
+				in.luma.pixels[i] = (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * (p.a / 255.0f);
 			}
 		}
+		in.border = s.border;
+		in.border_expand = s.border_expand;
+		in.bridge_auto = s.bridge_auto;
+		in.bridge_max_distance = s.bridge_max_distance;
+		in.bridge_thickness = s.bridge_thickness;
+		if (s.bridge_lines) {
+			for (int i = 0; i < s.line_count; i++) {
+				const auto& l = s.lines[i];
+				in.bridge_lines.push_back(Segment{ l.x0 + w * 0.5, l.y0 + h * 0.5, l.x1 + w * 0.5, l.y1 + h * 0.5 });
+			}
+		}
+		in.bridge_layer = std::move(bridge_layer_value);
+		in.map_border = s.map_border;
+		in.map_flow = s.map_flow;
+		in.map_turbulence = s.map_turbulence;
+		in.border_slow = s.border_slow;
+		in.flow = s.flow;
+		in.turbulence = s.turbulence;
+		in.map_layer = std::move(map_layer_value);
+		in.map_influence = s.map_influence;
+		in.source = s.source == ui::kSourcePoints ? SourceKind::Points : s.source == ui::kSourceNoise ? SourceKind::Noise : SourceKind::Layer;
+		for (int k = 0; k < s.point_count; k++) {
+			const auto& p = s.points[k];
+			in.points.push_back(Source{ p.x + w * 0.5, p.y + h * 0.5, p.radius, sec_to_t(p.delay) });
+		}
+		in.noise = s.noise;
+		in.sec_to_t = sec_to_t;
+		in.layer_value = std::move(layer_value);
+		in.extend_px = extend_px;
+		in.need_geom = need_geom;
+
+		ArrivalOutput out;
+		try {
+			compute_arrival(in, out, default_threads());
+		} catch (const std::exception&) {
+			// メモリ不足やスレッドを作れないとき。例外をAviUtl2に返さない
+			log::warn(L"[AutoFill2] 到達時間を計算できない（メモリ不足など）：%dx%d", w, h);
+			c.valid = false;
+			return false;
+		}
+		c.packed = std::move(out.packed);
+		c.visible_t_max = out.visible_t_max;
+		c.visible_t_min = out.visible_t_min;
+		c.map_half = std::move(out.map_half);
+		c.shape_half = std::move(out.shape_half);
+		c.bridge_half = std::move(out.bridge_half);
+		c.geom_half = std::move(out.geom_half);
 		c.key = key;
 		c.width = w;
 		c.height = h;
 		c.valid = true;
+		const size_t total = settle_cache(d, c);
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		const wchar_t* kind = s.source == ui::kSourcePoints ? L"点" : s.source == ui::kSourceNoise ? L"ノイズ" : L"レイヤー";
 		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 始点=%ls%ls 形=%d 自動の橋=%d 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms", w, h,
-				  kind, moved ? L"（透明な点を近い所へ動かした）" : L"", bs.components, bs.bridges, s.bridge_lines ? s.line_count : 0, st.known,
-				  st.t_max, v->object->index, ms);
+				  kind, out.moved ? L"（透明な点を近い所へ動かした）" : L"", out.bridges.components, out.bridges.bridges,
+				  s.bridge_lines ? s.line_count : 0, out.fmm.known, out.fmm.t_max, v->object->index, ms);
+		// 段階ごとの時間（S8の計測用）とキャッシュの量
+		std::wstring detail;
+		for (const auto& [name, t] : out.timings) {
+			wchar_t buf[96];
+			std::swprintf(buf, 96, L" %ls=%.1f", to_wide(name).c_str(), t);
+			detail += buf;
+		}
+		log::info(L"[AutoFill2]   内訳(ms):%ls / キャッシュ %zu 個 %.1f MB（全体 %.1f MB）", detail.c_str(), d->arrival.size(),
+				  d->cache_bytes / 1048576.0, total / 1048576.0);
 	}
 
 	// 3. 今の t
@@ -687,6 +689,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
 		return false;
 	}
+	static const uint16_t kNoGeom[4] = { 0, 0, 0, 0 };	 // 形の距離を使わないときの1×1
 	// 確認表示では中身を入れ替えて送る
 	const uint16_t* arrival_data = c.packed.data.data();
 	std::vector<uint16_t> swapped;
@@ -713,7 +716,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		arrival_data = swapped.data();
 	}
 	if (!upload(kArrival, arrival_data, w, h) || !upload(kTable, table_data.data(), kTableN, kTableRows) ||
-		c.geom_half.size() != n_px * 4 || !upload(kGeom, c.geom_half.data(), w, h)) {
+		!(c.geom_half.size() == n_px * 4 ? upload(kGeom, c.geom_half.data(), w, h) : upload(kGeom, kNoGeom, 1, 1))) {
 		log::warn(L"[AutoFill2] 描画：T・表・形の送信に失敗");
 		release_all();
 		return false;

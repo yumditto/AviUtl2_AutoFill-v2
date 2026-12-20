@@ -2,6 +2,7 @@
 #include "proc_video.h"
 
 #include <algorithm>
+#include <exception>
 
 #include "anchors.h"
 #include "core/margin.h"
@@ -53,7 +54,12 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 			}
 		}
 		if (margin > 0) gpu::pad_object(video, w, h, margin);
-		engine::render(video);
+		// 例外（メモリ不足など）はAviUtl2に返さない。塗らずに元の絵のままにする
+		try {
+			engine::render(video);
+		} catch (const std::exception&) {
+			log::warn(L"[AutoFill2] 描画を止めた（メモリ不足など）：%dx%d", w, h);
+		}
 	}
 
 	anchors::set_point_anchors(video);

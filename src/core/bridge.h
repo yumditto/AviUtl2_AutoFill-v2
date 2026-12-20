@@ -7,7 +7,7 @@
 namespace af2 {
 
 // 境界の拡張：px > 0 で太らせ、px < 0 で細らせる（A ≧ 0.5 を形と見なす）
-void expand_border(ImageF& alpha, double px);
+void expand_border(ImageF& alpha, double px, int threads = 1);
 
 // 線分（ピクセル座標。左上が0）
 struct Segment {
@@ -20,7 +20,7 @@ struct AutoBridgeStats {
 };
 
 // 自動ブリッジ：形どうしの最短の隙間を、短い順に最小全域木で選ぶ。max_distance > 0 ならそれより長い隙間は使わない
-AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out);
+AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vector<Segment>& out, int threads = 1);
 
 // 線分を太さ thickness（px）で描く（なめらかな端。重なりは大きい方）
 void draw_segments(const std::vector<Segment>& segments, double thickness, ImageF& bridge);

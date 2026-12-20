@@ -22,6 +22,14 @@ jobs:
           cmake --build build -j
           ctest --test-dir build --output-on-failure
 
+      - name: 前処理の速さ（S8。1080p・4K、文字・画面全体）
+        run: |
+          for size in "1920 1080" "3840 2160"; do
+            for kind in text full; do
+              build/af2cli bench $size $kind
+            done
+          done
+
       - name: PNG を集める
         run: |
           mkdir -p png

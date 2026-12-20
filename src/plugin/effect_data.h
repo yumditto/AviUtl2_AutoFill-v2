@@ -1,9 +1,12 @@
 // エフェクトごとのデータ（FLAG_USERDATA）
 // func_create はオブジェクトと関係なく呼ばれることがあるので、ここでは小さい物だけを持つ
-// GPUの物は描画時に作る。Tのキャッシュは S1 でここに足す
+// GPUの物は描画時に作る
 #pragma once
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -25,7 +28,15 @@ struct ArrivalCache {
 	std::vector<uint16_t> shape_half, bridge_half;	 // 境界の拡張をした形と橋（0〜1、half。確認表示用）
 	std::vector<uint16_t> geom_half;  // 形の符号つき距離と近い形へのずれ（R, G, B。half × 4）
 	uint64_t last_used = 0;
+	size_t bytes = 0;  // このキャッシュの大きさ（上限の計算用）
 };
+
+// キャッシュの区別：描画するオブジェクトの固有ID（グループ制御・フィルタオブジェクトで複数の物を塗るとき）と個別オブジェクトの番号
+using CacheId = std::pair<int64_t, int>;
+
+// 全エフェクトのキャッシュの合計バイト数
+inline std::atomic<size_t> g_cache_bytes{ 0 };
+inline size_t cache_total_bytes() { return g_cache_bytes.load(); }
 
 // 速度の積み上げ表のキャッシュ
 struct SpeedCache {
@@ -40,11 +51,21 @@ struct EffectData {
 	bool object_logged = false;
 	int last_margin = -1;  // 余白が変わったときだけログに出す（S0の確認用）
 	double last_margin_inputs = -1.0;
-	std::map<int, ArrivalCache> arrival;  // キー：個別オブジェクトの番号
+	std::map<CacheId, ArrivalCache> arrival;
+	size_t cache_bytes = 0;  // このエフェクトのキャッシュの合計
 	SpeedCache speed;
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
+
+	// キャッシュの大きさを変える（合計も直す）。mutex を持って呼ぶ
+	void set_bytes(ArrivalCache& c, size_t bytes) {
+		cache_bytes = cache_bytes - c.bytes + bytes;
+		g_cache_bytes -= c.bytes;
+		g_cache_bytes += bytes;
+		c.bytes = bytes;
+	}
+	~EffectData() { g_cache_bytes -= cache_bytes; }
 };
 
 } // namespace af2

@@ -5,6 +5,8 @@
 #include <limits>
 #include <vector>
 
+#include "core/parallel.h"
+
 namespace af2 {
 
 namespace {
@@ -41,29 +43,35 @@ void dt1d(const float* f, int n, float* d, std::vector<int>& v, std::vector<doub
 	}
 }
 
-// 印（cost 0）からの距離。cost は w×h、kInf か 0
-void edt(int w, int h, std::vector<float>& cost, ImageF& out) {
-	std::vector<int> v;
-	std::vector<double> z;
-	const int n = std::max(w, h);
-	std::vector<float> f(static_cast<size_t>(n)), d(static_cast<size_t>(n));
+// 印（cost 0）からの距離。cost は w×h、kInf か 0。列・行ごとに分けて並列にできる
+void edt(int w, int h, std::vector<float>& cost, ImageF& out, int threads) {
 	// 列
-	for (int x = 0; x < w; x++) {
-		for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = cost[static_cast<size_t>(y) * w + x];
-		dt1d(f.data(), h, d.data(), v, z);
-		for (int y = 0; y < h; y++) cost[static_cast<size_t>(y) * w + x] = d[static_cast<size_t>(y)];
-	}
+	parallel_for(w, threads, [&](int x0, int x1) {
+		std::vector<int> v;
+		std::vector<double> z;
+		std::vector<float> f(static_cast<size_t>(h)), d(static_cast<size_t>(h));
+		for (int x = x0; x < x1; x++) {
+			for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = cost[static_cast<size_t>(y) * w + x];
+			dt1d(f.data(), h, d.data(), v, z);
+			for (int y = 0; y < h; y++) cost[static_cast<size_t>(y) * w + x] = d[static_cast<size_t>(y)];
+		}
+	});
 	// 行
 	out = ImageF(w, h);
-	for (int y = 0; y < h; y++) {
-		dt1d(&cost[static_cast<size_t>(y) * w], w, d.data(), v, z);
-		for (int x = 0; x < w; x++) out.at(x, y) = std::sqrt(std::min(d[static_cast<size_t>(x)], kInf));
-	}
+	parallel_for(h, threads, [&](int y0, int y1) {
+		std::vector<int> v;
+		std::vector<double> z;
+		std::vector<float> d(static_cast<size_t>(w));
+		for (int y = y0; y < y1; y++) {
+			dt1d(&cost[static_cast<size_t>(y) * w], w, d.data(), v, z);
+			for (int x = 0; x < w; x++) out.at(x, y) = std::sqrt(std::min(d[static_cast<size_t>(x)], kInf));
+		}
+	});
 }
 
 } // namespace
 
-void distance_to_outside(const Image<uint8_t>& inside, ImageF& out) {
+void distance_to_outside(const Image<uint8_t>& inside, ImageF& out, int threads) {
 	const int w = inside.width, h = inside.height;
 	if (w <= 0 || h <= 0) {
 		out = ImageF();
@@ -75,13 +83,13 @@ void distance_to_outside(const Image<uint8_t>& inside, ImageF& out) {
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) cost[static_cast<size_t>(y + 1) * W + (x + 1)] = inside.at(x, y) ? kInf : 0.0f;
 	ImageF big;
-	edt(W, H, cost, big);
+	edt(W, H, cost, big, threads);
 	out = ImageF(w, h);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) out.at(x, y) = inside.at(x, y) ? big.at(x + 1, y + 1) : 0.0f;
 }
 
-void distance_to_marked(const Image<uint8_t>& marked, ImageF& out) {
+void distance_to_marked(const Image<uint8_t>& marked, ImageF& out, int threads) {
 	const int w = marked.width, h = marked.height;
 	bool any = false;
 	std::vector<float> cost(static_cast<size_t>(w) * h);
@@ -93,7 +101,7 @@ void distance_to_marked(const Image<uint8_t>& marked, ImageF& out) {
 		out = ImageF(w, h, 0.0f);
 		return;
 	}
-	edt(w, h, cost, out);
+	edt(w, h, cost, out, threads);
 }
 
 namespace {
@@ -134,37 +142,44 @@ void nearest1d(const double* f, int n, int* out, std::vector<int>& v, std::vecto
 
 } // namespace
 
-void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest) {
+void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest, int threads) {
 	const int w = marked.width, h = marked.height;
 	nearest = Image<int32_t>(w, h, -1);
 	if (w <= 0 || h <= 0) return;
-	std::vector<int> v;
-	std::vector<double> z;
-	const int n = std::max(w, h);
-	std::vector<double> f(static_cast<size_t>(n));
-	std::vector<int> idx(static_cast<size_t>(n));
 	// 列ごとに、いちばん近い印の行
 	Image<int32_t> row(w, h, -1);
-	for (int x = 0; x < w; x++) {
-		for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = marked.at(x, y) ? 0.0 : 1e30;
-		nearest1d(f.data(), h, idx.data(), v, z);
-		for (int y = 0; y < h; y++) row.at(x, y) = idx[static_cast<size_t>(y)];
-	}
+	parallel_for(w, threads, [&](int x0, int x1) {
+		std::vector<int> v;
+		std::vector<double> z;
+		std::vector<double> f(static_cast<size_t>(h));
+		std::vector<int> idx(static_cast<size_t>(h));
+		for (int x = x0; x < x1; x++) {
+			for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = marked.at(x, y) ? 0.0 : 1e30;
+			nearest1d(f.data(), h, idx.data(), v, z);
+			for (int y = 0; y < h; y++) row.at(x, y) = idx[static_cast<size_t>(y)];
+		}
+	});
 	// 行ごとに、列の結果（縦の距離の二乗）をコストにして横に解く
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			const int r = row.at(x, y);
-			f[static_cast<size_t>(x)] = r < 0 ? 1e30 : static_cast<double>(r - y) * (r - y);
+	parallel_for(h, threads, [&](int y0, int y1) {
+		std::vector<int> v;
+		std::vector<double> z;
+		std::vector<double> f(static_cast<size_t>(w));
+		std::vector<int> idx(static_cast<size_t>(w));
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const int r = row.at(x, y);
+				f[static_cast<size_t>(x)] = r < 0 ? 1e30 : static_cast<double>(r - y) * (r - y);
+			}
+			nearest1d(f.data(), w, idx.data(), v, z);
+			for (int x = 0; x < w; x++) {
+				const int c = idx[static_cast<size_t>(x)];
+				nearest.at(x, y) = c < 0 ? -1 : row.at(c, y) * w + c;
+			}
 		}
-		nearest1d(f.data(), w, idx.data(), v, z);
-		for (int x = 0; x < w; x++) {
-			const int c = idx[static_cast<size_t>(x)];
-			nearest.at(x, y) = c < 0 ? -1 : row.at(c, y) * w + c;
-		}
-	}
+	});
 }
 
-void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image<int16_t>& dy) {
+void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image<int16_t>& dy, int threads) {
 	const int w = alpha.width, h = alpha.height;
 	Image<uint8_t> mask(w, h, 0);
 	bool any = false;
@@ -177,9 +192,9 @@ void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image
 	dy = Image<int16_t>(w, h, 0);
 	if (!any) return;
 	Image<int32_t> nearest;
-	nearest_marked(mask, nearest);
+	nearest_marked(mask, nearest, threads);
 	ImageF inside;
-	distance_to_outside(mask, inside);
+	distance_to_outside(mask, inside, threads);
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
 			const size_t i = mask.index(x, y);
@@ -197,13 +212,12 @@ void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image
 	}
 }
 
-void blur(ImageF& img, double radius) {
+void blur(ImageF& img, double radius, int threads) {
 	// 箱の半径 r を3回かけると、標準偏差はおよそ r。「ぼかし」の px をその2倍くらいの広がりと見なす
 	const int r = static_cast<int>(std::lround(radius * 0.5));
 	if (r <= 0 || img.empty()) return;
 	const int w = img.width, h = img.height;
-	std::vector<float> tmp(static_cast<size_t>(std::max(w, h)));
-	auto pass = [&](float* data, int n, int stride) {
+	auto pass = [r](float* data, int n, size_t stride, std::vector<float>& tmp) {
 		// 端は端の値を延ばす
 		double sum = 0.0;
 		for (int i = -r; i <= r; i++) sum += data[static_cast<size_t>(std::clamp(i, 0, n - 1)) * stride];
@@ -216,8 +230,14 @@ void blur(ImageF& img, double radius) {
 		for (int i = 0; i < n; i++) data[static_cast<size_t>(i) * stride] = tmp[static_cast<size_t>(i)];
 	};
 	for (int k = 0; k < 3; k++) {
-		for (int y = 0; y < h; y++) pass(&img.pixels[static_cast<size_t>(y) * w], w, 1);
-		for (int x = 0; x < w; x++) pass(&img.pixels[static_cast<size_t>(x)], h, w);
+		parallel_for(h, threads, [&](int y0, int y1) {
+			std::vector<float> tmp(static_cast<size_t>(w));
+			for (int y = y0; y < y1; y++) pass(&img.pixels[static_cast<size_t>(y) * w], w, 1, tmp);
+		});
+		parallel_for(w, threads, [&](int x0, int x1) {
+			std::vector<float> tmp(static_cast<size_t>(h));
+			for (int x = x0; x < x1; x++) pass(&img.pixels[static_cast<size_t>(x)], h, static_cast<size_t>(w), tmp);
+		});
 	}
 }
 

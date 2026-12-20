@@ -28,4 +28,8 @@ struct FmmStats {
 // out：T（届かない所は kNever）
 FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr);
 
+// known の値が kNever でない所を「確定」として、その外へ広げる（確定した所の値は変えない。S8）
+// speed が0の所には広げない（範囲を絞るのに使う）
+FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out);
+
 } // namespace af2

@@ -52,11 +52,14 @@ float visible_t_max(const ImageF& alpha, const ImageF& t) {
 	return m;
 }
 
-void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out) {
-	ImageF speed(t.width, t.height, 1.0f), initial(t.width, t.height, kNever);
-	for (size_t i = 0; i < t.pixels.size(); i++)
-		if (alpha.pixels[i] >= 0.5f && t.pixels[i] != kNever) initial.pixels[i] = t.pixels[i];
-	fast_marching(speed, {}, out, &initial);
+void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out, const ImageF* dist, float limit) {
+	// 形の中（A ≧ 0.5）の T を確定として、速さ1で外へ広げる。dist があれば、形からの距離が limit までの所だけ
+	ImageF speed(t.width, t.height, 1.0f), known(t.width, t.height, kNever);
+	for (size_t i = 0; i < t.pixels.size(); i++) {
+		if (alpha.pixels[i] >= 0.5f && t.pixels[i] != kNever) known.pixels[i] = t.pixels[i];
+		if (dist && dist->pixels[i] > limit) speed.pixels[i] = 0.0f;
+	}
+	fast_marching_from(speed, known, out);
 	for (size_t i = 0; i < t.pixels.size(); i++)
 		if (alpha.pixels[i] >= 0.5f) out.pixels[i] = t.pixels[i];
 }
