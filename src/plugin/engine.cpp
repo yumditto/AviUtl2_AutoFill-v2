@@ -308,9 +308,7 @@ ArrivalCache& cache_slot(EffectData* d, CacheId id) {
 
 // 作り直したキャッシュの大きさを数え、上限を超えたら古い物から捨てる（今の物は残す）。戻り値は全エフェクトの合計バイト数
 size_t settle_cache(EffectData* d, ArrivalCache& current) {
-	const size_t bytes = (current.packed.data.size() + current.map_half.size() + current.shape_half.size() + current.bridge_half.size() +
-						  current.geom_half.size()) *
-						 sizeof(uint16_t);
+	const size_t bytes = (current.packed.data.size() + current.geom_half.size()) * sizeof(uint16_t) + field_bytes(current.field);
 	d->set_bytes(current, bytes);
 	while (d->arrival.size() > 1 &&
 		   (d->arrival.size() > kMaxCachePerEffect || d->cache_bytes > kMaxCacheBytesPerEffect || cache_total_bytes() > kMaxCacheBytesTotal)) {
@@ -408,11 +406,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 	v->get_image_data(pixels.data());
 	std::vector<uint8_t> alpha8(pixels.size());
 	for (size_t i = 0; i < pixels.size(); i++) alpha8[i] = pixels[i].a;
-	Hasher hs(2);
-	hs.add(w);
-	hs.add(h);
-	hs.add_bytes(alpha8.data(), alpha8.size());
-	hs.add(s.border);
+	Hasher hf(3);	// 始点に関係しない所（形・境界・橋・速度マップ）
+	Hasher hs(2);	// 始点
+	hf.add(w);
+	hf.add(h);
+	hf.add_bytes(alpha8.data(), alpha8.size());
+	hf.add(s.border);
 	hs.add(s.source);
 	ImageF layer_value;
 	if (s.source == ui::kSourcePoints) {
@@ -446,34 +445,34 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(layer_hash);
 	}
 	// 速度マップ
-	hs.add(s.map_influence);
-	hs.add(s.map_border);
-	hs.add(s.map_flow);
-	hs.add(s.map_turbulence);
+	hf.add(s.map_influence);
+	hf.add(s.map_border);
+	hf.add(s.map_flow);
+	hf.add(s.map_turbulence);
 	if (s.map_border) {
-		hs.add(s.border_slow.blur);
-		hs.add(s.border_slow.erode);
+		hf.add(s.border_slow.blur);
+		hf.add(s.border_slow.erode);
 	}
 	if (s.map_flow) {
 		const auto& f = s.flow;
-		hs.add(f.outline);
-		hs.add(f.threshold);
-		hs.add(f.smoothness);
-		hs.add(f.lines);
-		hs.add(f.line_width);
-		hs.add(f.inset);
-		hs.add(f.softness);
-		hs.add(f.invert);
-		if (f.outline == Outline::Edges) hs.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));	// 輝度も使う
+		hf.add(f.outline);
+		hf.add(f.threshold);
+		hf.add(f.smoothness);
+		hf.add(f.lines);
+		hf.add(f.line_width);
+		hf.add(f.inset);
+		hf.add(f.softness);
+		hf.add(f.invert);
+		if (f.outline == Outline::Edges) hf.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));	// 輝度も使う
 	}
 	if (s.map_turbulence) {
 		const auto& t = s.turbulence;
-		hs.add(t.complexity);
-		hs.add(t.evolution);
-		hs.add(t.scale);
-		hs.add(t.brightness);
-		hs.add(t.contrast);
-		hs.add(t.seed);
+		hf.add(t.complexity);
+		hf.add(t.evolution);
+		hf.add(t.scale);
+		hf.add(t.brightness);
+		hf.add(t.contrast);
+		hf.add(t.seed);
 	}
 	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
 	double max_grow = 0.0;
@@ -485,49 +484,53 @@ bool render(FILTER_PROC_VIDEO* v) {
 		extend_px = 16.0;
 		while (extend_px < max_grow + 2.0) extend_px *= 2.0;
 	}
-	hs.add(extend_px);
+	hf.add(extend_px);
 	// 形の距離は、拡大縮小を使う塗りがあるときだけ作って送る
 	bool need_geom = extend_px > 0.0;
 	for (int k = 0; k < s.fill_count; k++)
 		if (s.fills[k].grow < 0.0) need_geom = true;
-	hs.add(need_geom);
+	hf.add(need_geom);
 	// 境界とブリッジ
-	hs.add(s.border_expand);
-	hs.add(s.bridge_auto);
-	if (s.bridge_auto) hs.add(s.bridge_max_distance);
-	hs.add(s.bridge_thickness);
-	hs.add(s.bridge_lines);
+	hf.add(s.border_expand);
+	hf.add(s.bridge_auto);
+	if (s.bridge_auto) hf.add(s.bridge_max_distance);
+	hf.add(s.bridge_thickness);
+	hf.add(s.bridge_lines);
 	if (s.bridge_lines) {
-		hs.add(s.line_count);
+		hf.add(s.line_count);
 		for (int i = 0; i < s.line_count; i++) {
-			hs.add(s.lines[i].x0);
-			hs.add(s.lines[i].y0);
-			hs.add(s.lines[i].x1);
-			hs.add(s.lines[i].y1);
+			hf.add(s.lines[i].x0);
+			hf.add(s.lines[i].y0);
+			hf.add(s.lines[i].x1);
+			hf.add(s.lines[i].y1);
 		}
 	}
 	ImageF bridge_layer_value;
-	hs.add(s.bridge_layer);
+	hf.add(s.bridge_layer);
 	if (s.bridge_layer > 0) {
 		uint64_t h2 = 0;
 		const bool ok = read_layer(v, d, kLayerBridge, s.bridge_layer, s.bridge_channel, bridge_layer_value, h2);
-		hs.add(ok);
-		hs.add(h2);
-		hs.add(s.bridge_channel);
+		hf.add(ok);
+		hf.add(h2);
+		hf.add(s.bridge_channel);
 	}
 	ImageF map_layer_value;
-	hs.add(s.map_layer);
+	hf.add(s.map_layer);
 	if (s.map_layer > 0) {
 		uint64_t h2 = 0;
 		const bool ok = read_layer(v, d, kLayerSpeedMap, s.map_layer, s.map_channel, map_layer_value, h2);
-		hs.add(ok);
-		hs.add(h2);
-		hs.add(s.map_channel);
+		hf.add(ok);
+		hf.add(h2);
+		hf.add(s.map_channel);
 	}
+	const uint64_t field_key = hf.value();
+	hs.add(field_key);
 	const uint64_t key = hs.value();
 
 	ArrivalCache& c = cache_slot(d, CacheId{ v->object->id, v->object->index });
 	if (!c.valid || c.key != key || c.width != w || c.height != h) {
+		// 始点だけ変わった（点を動かした等）なら、途中の結果を使い回して FMM から先だけ計算する
+		const bool reuse_field = c.field_valid && c.field_key == field_key && c.field.width == w && c.field.height == h;
 		const auto start = std::chrono::steady_clock::now();
 		ArrivalInput in;
 		in.alpha = ImageF(w, h);
@@ -572,19 +575,23 @@ bool render(FILTER_PROC_VIDEO* v) {
 
 		ArrivalOutput out;
 		try {
-			compute_arrival(in, out, default_threads());
+			if (!reuse_field) {
+				c.field_valid = false;
+				compute_field(in, c.field, default_threads());
+				c.field_key = field_key;
+				c.field_valid = true;
+			}
+			compute_from_field(in, c.field, out, default_threads());
 		} catch (const std::exception&) {
 			// メモリ不足やスレッドを作れないとき。例外をAviUtl2に返さない
 			log::warn(L"[AutoFill2] 到達時間を計算できない（メモリ不足など）：%dx%d", w, h);
 			c.valid = false;
+			c.field_valid = false;
 			return false;
 		}
 		c.packed = std::move(out.packed);
 		c.visible_t_max = out.visible_t_max;
 		c.visible_t_min = out.visible_t_min;
-		c.map_half = std::move(out.map_half);
-		c.shape_half = std::move(out.shape_half);
-		c.bridge_half = std::move(out.bridge_half);
 		c.geom_half = std::move(out.geom_half);
 		c.key = key;
 		c.width = w;
@@ -593,12 +600,15 @@ bool render(FILTER_PROC_VIDEO* v) {
 		const size_t total = settle_cache(d, c);
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		const wchar_t* kind = s.source == ui::kSourcePoints ? L"点" : s.source == ui::kSourceNoise ? L"ノイズ" : L"レイヤー";
-		log::info(L"[AutoFill2] 到達時間を計算：%dx%d 始点=%ls%ls 形=%d 自動の橋=%d 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms", w, h,
-				  kind, out.moved ? L"（透明な点を近い所へ動かした）" : L"", out.bridges.components, out.bridges.bridges,
+		log::info(L"[AutoFill2] 到達時間を計算%ls：%dx%d 始点=%ls%ls 形=%d 自動の橋=%d 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms",
+				  reuse_field ? L"（始点から先だけ）" : L"", w, h, kind, out.moved ? L"（透明な点を近い所へ動かした）" : L"",
+				  c.field.bridges.components, c.field.bridges.bridges,
 				  s.bridge_lines ? s.line_count : 0, out.fmm.known, out.fmm.t_max, v->object->index, ms);
 		// 段階ごとの時間（S8の計測用）とキャッシュの量
 		std::wstring detail;
-		for (const auto& [name, t] : out.timings) {
+		std::vector<std::pair<std::string, double>> all = reuse_field ? out.timings : c.field.timings;
+		if (!reuse_field) all.insert(all.end(), out.timings.begin(), out.timings.end());
+		for (const auto& [name, t] : all) {
 			wchar_t buf[96];
 			std::swprintf(buf, 96, L" %ls=%.1f", to_wide(name).c_str(), t);
 			detail += buf;
@@ -698,21 +708,21 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// B（F）を速度マップに（マップが無いときは1＝白）
 		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
-		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 2] = c.map_half.empty() ? one : c.map_half[i];
+		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 2] = c.field.map_half.empty() ? one : c.field.map_half[i];
 		arrival_data = swapped.data();
-	} else if (s.view == ui::kViewBorders && c.shape_half.size() == n_px) {
+	} else if (s.view == ui::kViewBorders && c.field.shape_half.size() == n_px) {
 		// R = 形、G = 橋
 		swapped = c.packed.data;
 		for (size_t i = 0; i < n_px; i++) {
-			swapped[i * 4 + 0] = c.shape_half[i];
-			swapped[i * 4 + 1] = c.bridge_half[i];
+			swapped[i * 4 + 0] = c.field.shape_half[i];
+			swapped[i * 4 + 1] = c.field.bridge_half[i];
 		}
 		arrival_data = swapped.data();
 	} else if (s.view == ui::kViewResult && s.composite == ui::kCompositeSpeedMap) {
 		// 速度マップに重ねるときは A に速度マップを入れる（A は始点の表示にしか使わないため）
 		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
-		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 3] = c.map_half.empty() ? one : c.map_half[i];
+		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 3] = c.field.map_half.empty() ? one : c.field.map_half[i];
 		arrival_data = swapped.data();
 	}
 	if (!upload(kArrival, arrival_data, w, h) || !upload(kTable, table_data.data(), kTableN, kTableRows) ||

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/half.h"
+#include "core/pipeline.h"
 #include "core/speed_table.h"
 
 namespace af2 {
@@ -24,8 +25,10 @@ struct ArrivalCache {
 	PackedArrival packed;	   // GPU に送る形
 	float visible_t_max = 0;  // 見えている所の T の最大（進行度の100%）
 	float visible_t_min = 0;  // 見えている所の T の最小（グラデーションのフィット）
-	std::vector<uint16_t> map_half;  // 速度マップ（0〜1、half。確認表示用。マップが無ければ空）
-	std::vector<uint16_t> shape_half, bridge_half;	 // 境界の拡張をした形と橋（0〜1、half。確認表示用）
+	// 始点に関係しない途中の結果（点を動かしたときに使い回す。確認表示用の速度マップ・形・橋もここ）
+	ArrivalField field;
+	uint64_t field_key = 0;
+	bool field_valid = false;
 	std::vector<uint16_t> geom_half;  // 形の符号つき距離と近い形へのずれ（R, G, B。half × 4）
 	uint64_t last_used = 0;
 	size_t bytes = 0;  // このキャッシュの大きさ（上限の計算用）

@@ -729,23 +729,34 @@ TEST(pipeline_parallel_same_result) {
 	in.map_influence = 100.0;
 	in.points.push_back(af2::Source{ 40, 25, 0.0, 0.0 });
 	in.extend_px = 16.0;
+	af2::ArrivalField f1, f4;
 	af2::ArrivalOutput one, many;
-	af2::compute_arrival(in, one, 1);
-	af2::compute_arrival(in, many, 4);
+	af2::compute_arrival(in, f1, one, 1);
+	af2::compute_arrival(in, f4, many, 4);
 	CHECK(one.packed.data == many.packed.data);
 	CHECK(one.geom_half == many.geom_half);
-	CHECK(one.map_half == many.map_half);
-	CHECK(one.shape_half == many.shape_half && one.bridge_half == many.bridge_half);
+	CHECK(f1.map_half == f4.map_half);
+	CHECK(f1.shape_half == f4.shape_half && f1.bridge_half == f4.bridge_half);
 	CHECK(one.visible_t_max == many.visible_t_max && one.visible_t_min == many.visible_t_min);
-	CHECK(one.bridges.components == 3 && one.bridges.bridges == 2);
-	CHECK(af2::arrival_bytes(one) == static_cast<size_t>(w) * h * (4 + 3 + 4) * 2);
+	CHECK(f1.bridges.components == 3 && f1.bridges.bridges == 2);
+	CHECK(af2::arrival_bytes(one) == static_cast<size_t>(w) * h * (4 + 4) * 2);
+	CHECK(af2::field_bytes(f1) == static_cast<size_t>(w) * h * (3 * 4 + 5 * 2));
+	// 点だけ動かしたときは、途中の結果を使い回しても全部作り直したときと同じ
+	in.points[0] = af2::Source{ 120, 50, 0.0, 0.0 };
+	af2::ArrivalField fresh;
+	af2::ArrivalOutput full, reuse;
+	af2::compute_arrival(in, fresh, full, 4);
+	af2::compute_from_field(in, f1, reuse, 4);
+	CHECK(full.packed.data == reuse.packed.data && full.geom_half == reuse.geom_half);
+	CHECK(full.packed.data != one.packed.data);
 	// 拡大縮小を使わないときは形の距離を作らない
 	in.need_geom = false;
 	in.extend_px = 0.0;
+	af2::ArrivalField lean_f;
 	af2::ArrivalOutput lean;
-	af2::compute_arrival(in, lean, 4);
-	CHECK(lean.geom_half.empty());
-	CHECK(lean.packed.data == one.packed.data);
+	af2::compute_arrival(in, lean_f, lean, 4);
+	CHECK(lean.geom_half.empty() && !lean_f.has_geom && lean_f.sd.empty());
+	CHECK(lean.packed.data == full.packed.data);
 }
 
 // S8：行を分けて動かしても、全部の行を1回ずつ通る

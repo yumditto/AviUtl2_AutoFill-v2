@@ -806,17 +806,30 @@ int cmd_bench(int argc, char** argv) {
 	in.points.push_back(af2::Source{ w * 0.5, h * 0.5, 0.0, 0.0 });
 	in.extend_px = 32.0;
 	for (int th : { 1, threads }) {
-		std::vector<double> totals;
+		std::vector<double> totals, moves;
+		af2::ArrivalField field;
 		af2::ArrivalOutput out;
 		for (int r = 0; r < reps; r++) {
 			const auto t0 = std::chrono::steady_clock::now();
-			af2::compute_arrival(in, out, th);
+			af2::compute_arrival(in, field, out, th);
 			totals.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 		}
+		// 点だけ動かしたとき（途中の結果を使い回す）
+		af2::ArrivalInput moved = in;
+		af2::ArrivalOutput out2;
+		for (int r = 0; r < reps; r++) {
+			moved.points[0].x = w * (0.3 + 0.1 * r);
+			const auto t0 = std::chrono::steady_clock::now();
+			af2::compute_from_field(moved, field, out2, th);
+			moves.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
 		std::sort(totals.begin(), totals.end());
-		std::printf("%dx%d %s threads=%d: %.1f ms (median of %d)\n ", w, h, kind.c_str(), th, totals[totals.size() / 2], reps);
+		std::sort(moves.begin(), moves.end());
+		std::printf("%dx%d %s threads=%d: %.1f ms, point move %.1f ms (median of %d)\n ", w, h, kind.c_str(), th, totals[totals.size() / 2],
+					moves[moves.size() / 2], reps);
+		for (const auto& [name, ms] : field.timings) std::printf(" %s=%.1f", name.c_str(), ms);
 		for (const auto& [name, ms] : out.timings) std::printf(" %s=%.1f", name.c_str(), ms);
-		std::printf("\n  cache %.1f MB, reached %d px\n", af2::arrival_bytes(out) / 1048576.0, out.fmm.known);
+		std::printf("\n  cache %.1f MB, reached %d px\n", (af2::field_bytes(field) + af2::arrival_bytes(out)) / 1048576.0, out.fmm.known);
 		if (th == threads) break;
 	}
 	return 0;
