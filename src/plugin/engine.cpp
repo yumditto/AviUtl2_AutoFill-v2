@@ -38,6 +38,7 @@ namespace af2::engine {
 namespace {
 
 constexpr LPCWSTR kSpeedItem = L"速度";	// 速度の設定名（エイリアスファイルのキーの名称と同じと見なす）
+constexpr LPCWSTR kProgressItem = L"進行度";	// 文字ごとの遅延で、前のフレームの進行度を読む
 constexpr size_t kMaxCachePerEffect = 256;	// 個別オブジェクトの文字数の上限の目安。超えたら古い物から捨てる
 
 // フィルタ処理中に値が書き換わらないよう、最初に写しておく
@@ -203,25 +204,48 @@ bool same_value(double a, double b) { return std::fabs(a - b) <= 1e-6 * std::max
 
 // 速度を読むフレーム番号の基準を決める（未確認事項9）。
 // 今のフレームで、オブジェクト基準とシーン基準の両方を読み、今の設定値と一致する方を使う
-int detect_frame_base(FILTER_PROC_VIDEO* v, EffectData* d, double speed_now) {
+int detect_frame_base(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR item, double value_now) {
 	EDIT_SECTION* e = v->edit;
 	const auto* o = v->object;
 	if (!e || !e->get_effect_track_value || !o->effect_handle) return d->frame_base;
 	double v0 = 0.0, v1 = 0.0;
-	const bool ok0 = e->get_effect_track_value(o->effect_handle, kSpeedItem, o->frame, &v0);
-	const bool ok1 = e->get_effect_track_value(o->effect_handle, kSpeedItem, o->frame_s + o->frame, &v1);
-	const bool m0 = ok0 && same_value(v0, speed_now);
-	const bool m1 = ok1 && same_value(v1, speed_now);
+	const bool ok0 = e->get_effect_track_value(o->effect_handle, item, o->frame, &v0);
+	const bool ok1 = e->get_effect_track_value(o->effect_handle, item, o->frame_s + o->frame, &v1);
+	const bool m0 = ok0 && same_value(v0, value_now);
+	const bool m1 = ok1 && same_value(v1, value_now);
 	int base = d->frame_base;
 	if (m0 && !m1) base = 0;
 	if (m1 && !m0) base = 1;
 	if (base != d->frame_base) {
 		d->frame_base = base;
-		log::info(L"[AutoFill2] 速度を読むフレーム番号：%ls（今のフレーム=%d、開始フレーム=%d、オブジェクト基準で%.3f、シーン基準で%.3f、今の値%.3f）",
-				  base == 0 ? L"オブジェクト基準" : L"シーン基準", o->frame, o->frame_s, v0, v1, speed_now);
+		log::info(L"[AutoFill2] %lsを読むフレーム番号：%ls（今のフレーム=%d、開始フレーム=%d、オブジェクト基準で%.3f、シーン基準で%.3f、今の値%.3f）",
+				  item, base == 0 ? L"オブジェクト基準" : L"シーン基準", o->frame, o->frame_s, v0, v1, value_now);
 	}
 	if (!m0 && !m1) return -2;	// どちらも合わない（読めない）
 	return base;
+}
+
+// トラックの値を、オブジェクトの先頭からのフレーム（小数可）で読む。前後のフレームを直線でつなぐ。
+// 0より前は0フレーム目の値。読めなければ false
+bool track_at(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR item, double value_now, double frame, double& out) {
+	EDIT_SECTION* e = v->edit;
+	const auto* o = v->object;
+	if (!e || !e->get_effect_track_value || !o->effect_handle) return false;
+	int base = detect_frame_base(v, d, item, value_now);
+	if (base == -2) return false;
+	if (base < 0) base = 0;	 // どちらの基準でも今の値と合う（先頭が0フレーム目など）
+	const int offset = base == 1 ? o->frame_s : 0;
+	frame = std::max(frame, 0.0);
+	const int f0 = static_cast<int>(std::floor(frame));
+	const double w = frame - f0;
+	double v0 = 0.0, v1 = 0.0;
+	if (!e->get_effect_track_value(o->effect_handle, item, offset + f0, &v0)) return false;
+	if (w > 1e-9) {
+		if (!e->get_effect_track_value(o->effect_handle, item, offset + f0 + 1, &v1)) return false;
+		v0 += (v1 - v0) * w;
+	}
+	out = v0;
+	return true;
 }
 
 // 速度の積み上げ表。速度の設定文字列・区間・fps・長さ・露出が同じなら作り直さない
@@ -230,7 +254,7 @@ const SpeedTable& speed_table(FILTER_PROC_VIDEO* v, EffectData* d, const Setting
 	const double fps = fps_of(v);
 	const int frames = std::max(o->frame_total, 1);
 	EDIT_SECTION* e = v->edit;
-	const int base = detect_frame_base(v, d, s.speed);
+	const int base = detect_frame_base(v, d, kSpeedItem, s.speed);
 
 	std::string key;
 	if (e && e->get_effect_item_value && o->effect_handle) {
@@ -594,9 +618,20 @@ bool render(FILTER_PROC_VIDEO* v) {
 		now_sec = frame / std::max(table.fps(), 1e-6);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
 	} else {
-		t_now = std::clamp(s.progress, 0.0, 100.0) / 100.0 * c.visible_t_max - delay_sec * progress_speed;
+		// 文字ごとの遅延：その文字は、進行度のトラックを遅延の分だけ前のフレームで読む（文字ごとに同じ動きを遅れて行う）。
+		// 読めないときは、今の進行度の t から遅延の分を引く（前の動き）
+		double progress = s.progress, shift_t = 0.0;
+		if (delay_sec > 0.0) {
+			double p = 0.0;
+			if (track_at(v, d, kProgressItem, s.progress, v->object->frame - delay_sec * fps_of(v), p)) {
+				progress = v->object->frame - delay_sec * fps_of(v) < 0.0 ? 0.0 : p;
+			} else {
+				shift_t = delay_sec * progress_speed;
+			}
+		}
+		t_now = std::clamp(progress, 0.0, 100.0) / 100.0 * c.visible_t_max - shift_t;
 		now_sec = t_now / progress_speed;
-		if (s.progress >= 100.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
+		if (progress >= 100.0 && shift_t == 0.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
 		sec_of_t = [&](double t) { return t / progress_speed; };
 	}
 
