@@ -1,11 +1,13 @@
 #include "items.h"
 
+#include <algorithm>
 #include <deque>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "buttons.h"
+#include "presets.h"
 
 namespace af2::ui {
 
@@ -46,7 +48,7 @@ FILTER_ITEM_SELECT::ITEM g_blend_list[] = { { L"通常", kBlendNormal },
 FILTER_ITEM_SELECT::ITEM g_composite_list[] = {
 	{ L"なし", kCompositeNone }, { L"元画像", kCompositeInput }, { L"速度マップ", kCompositeSpeedMap }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_resolution_list[] = { { L"1/2", kResHalf }, { L"等倍", kResFull }, { L"2倍", kResDouble }, { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_preset_list[] = { { L"（S7で追加）", 0 }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_preset_list[32] = {};  // presets.cpp の表から作る
 
 constexpr double kPosRange = 10000.0;
 constexpr double kAngleRange = 36000.0;
@@ -339,6 +341,9 @@ State* build() {
 	//------------------------------------------------------------------
 	// プリセット
 	b.add<FILTER_ITEM_GROUP>(L"プリセット", false);
+	const int n_presets = std::min(presets::count(), 31);
+	for (int i = 0; i < n_presets; i++) g_preset_list[i] = FILTER_ITEM_SELECT::ITEM{ presets::get(i).name, i };
+	g_preset_list[n_presets] = FILTER_ITEM_SELECT::ITEM{ nullptr, 0 };
 	it.preset = b.add<FILTER_ITEM_SELECT>(L"プリセット::種類", 0, g_preset_list);
 	b.add<FILTER_ITEM_BUTTON>(L"適用", &buttons::on_apply_preset);
 

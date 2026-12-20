@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.6.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.7.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -109,6 +109,7 @@ if(AF2_BUILD_TESTS)
 		tests/items_check.cpp
 		src/plugin/items.cpp
 		src/plugin/buttons.cpp
+		src/plugin/presets.cpp
 		src/plugin/log.cpp
 	)
 	target_include_directories(af2_items_check PRIVATE src src/plugin)
@@ -184,6 +185,7 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/main.cpp
 		src/plugin/items.cpp
 		src/plugin/buttons.cpp
+		src/plugin/presets.cpp
 		src/plugin/anchors.cpp
 		src/plugin/gpu.cpp
 		src/plugin/diag.cpp
