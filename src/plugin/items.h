@@ -13,11 +13,17 @@ constexpr int kGradientColors = 8;
 
 // 選択肢の値
 enum Drive { kDriveSpeed = 0, kDriveProgress = 1 };
-enum Source { kSourcePoints = 0, kSourceNoise = 1, kSourceLayer = 2 };
+enum Source { kSourcePoints = 0, kSourceNoise = 1, kSourceLayer = 2, kSourceEdge = 3, kSourceBrightness = 4 };
 enum View { kViewResult = 0, kViewSeeds = 1, kViewSpeedMap = 2, kViewBorders = 3, kViewArrival = 4 };
-enum Channel { kChannelAlpha = 0, kChannelLuma = 1 };
+// core/color_channel.h の ColorChannel と同じ番号
+enum Channel { kChannelAlpha = 0, kChannelLuma = 1, kChannelRed = 2, kChannelGreen = 3, kChannelBlue = 4, kChannelSaturation = 5 };
+enum EdgeKind { kEdgeDirection = 0, kEdgeOutline = 1 };
+enum WallMode { kWallNone = 0, kWallDark = 1, kWallBright = 2 };
+// core/char_order.h の CharOrder と同じ番号
+enum CharOrderUi { kOrderForward = 0, kOrderBackward = 1, kOrderRandom = 2, kOrderFromCenter = 3, kOrderFromOutside = 4 };
+enum GlowBlend { kGlowAdd = 0, kGlowScreen = 1, kGlowNormal = 2 };
 enum Outline { kOutlineAlpha = 0, kOutlineEdges = 1 };
-enum FillMode { kFillOriginal = 0, kFillColor = 1, kFillGradient = 2 };
+enum FillMode { kFillOriginal = 0, kFillColor = 1, kFillGradient = 2, kFillLayer = 3 };
 enum GradientMapping { kMapTrail = 0, kMapAge = 1, kMapFit = 2 };
 enum Blend {
 	kBlendNormal = 0, kBlendAdd, kBlendSub, kBlendMul, kBlendScreen, kBlendOverlay,
@@ -49,6 +55,8 @@ struct FillItems {
 	FILTER_ITEM_COLOR* color;
 	FILTER_ITEM_COLOR_LIST<kGradientColors>* gradient;
 	FILTER_ITEM_SELECT* mapping;
+	FILTER_ITEM_TRACK* layer;	   // 塗り方「レイヤー」の番号（S9）
+	FILTER_ITEM_CHECK* tile;	   // レイヤーの画像を並べる
 	FILTER_ITEM_TRACK* duration;
 	FILTER_ITEM_TRACK* start;
 	FILTER_ITEM_TRACK* end;
@@ -73,6 +81,7 @@ struct Items {
 	FILTER_ITEM_SELECT* point_count;
 	PointItems point[kMaxPoints];
 	FILTER_ITEM_TRACK* border_strength;
+	FILTER_ITEM_CHECK* reverse;	 // 逆再生（S9）
 	FILTER_ITEM_SELECT* fill_count;
 	FILTER_ITEM_SELECT* view;
 
@@ -90,6 +99,16 @@ struct Items {
 	FILTER_ITEM_TRACK* source_layer;
 	FILTER_ITEM_SELECT* source_channel;
 
+	// 辺始点（S9）
+	FILTER_ITEM_SELECT* edge_kind;
+	FILTER_ITEM_TRACK* edge_angle;
+
+	// 明るさ始点（S9）
+	FILTER_ITEM_SELECT* value_channel;
+	FILTER_ITEM_TRACK* value_duration;
+	FILTER_ITEM_TRACK* value_contrast;
+	FILTER_ITEM_CHECK* value_invert;
+
 	// 速度マップ
 	FILTER_ITEM_TRACK* map_influence;
 	FILTER_ITEM_CHECK* map_border;
@@ -99,6 +118,8 @@ struct Items {
 	FILTER_ITEM_CHECK* map_turbulence;
 	FILTER_ITEM_TRACK* map_layer;
 	FILTER_ITEM_SELECT* map_channel;
+	FILTER_ITEM_CHECK* map_image;			// 元画像の明るさ・色（S9）
+	FILTER_ITEM_SELECT* map_image_channel;
 
 	// 形に沿う流れ
 	FILTER_ITEM_SELECT* flow_outline;
@@ -120,6 +141,8 @@ struct Items {
 
 	// 境界とブリッジ
 	FILTER_ITEM_TRACK* border_expand;
+	FILTER_ITEM_SELECT* wall_mode;	   // 線画の線を境界に（S9）
+	FILTER_ITEM_TRACK* wall_threshold;
 	FILTER_ITEM_CHECK* bridge_auto;
 	FILTER_ITEM_TRACK* bridge_max_distance;
 	FILTER_ITEM_CHECK* bridge_lines;
@@ -131,11 +154,26 @@ struct Items {
 	// 塗り1〜5
 	FillItems fill[kMaxFills];
 
+	// 先端（S9）
+	FILTER_ITEM_TRACK* wobble_amount;
+	FILTER_ITEM_TRACK* wobble_size;
+	FILTER_ITEM_TRACK* wobble_speed;
+	FILTER_ITEM_TRACK* wobble_seed;
+	FILTER_ITEM_CHECK* glow;
+	FILTER_ITEM_SELECT* glow_fill;
+	FILTER_ITEM_COLOR* glow_color;
+	FILTER_ITEM_TRACK* glow_width;
+	FILTER_ITEM_TRACK* glow_strength;
+	FILTER_ITEM_TRACK* glow_spread;
+	FILTER_ITEM_SELECT* glow_blend;
+
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;
 	FILTER_ITEM_TRACK* exposure;
 	FILTER_ITEM_SELECT* composite;
 	FILTER_ITEM_TRACK* char_delay;
+	FILTER_ITEM_SELECT* char_order;	 // 文字の順番（S9）
+	FILTER_ITEM_TRACK* char_seed;
 
 	// 品質
 	FILTER_ITEM_SELECT* resolution;

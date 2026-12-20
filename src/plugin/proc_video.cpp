@@ -32,14 +32,16 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	const int h = video->object->height;
 
 	if (w > 0 && h > 0) {
-		FillMargin fills[ui::kMaxFills];
+		FillMargin fills[ui::kMaxFills + 1];
 		const int n = std::clamp(ui.fill_count->value, 1, ui::kMaxFills);
 		for (int k = 0; k < n; k++) {
 			const auto& f = ui.fill[k];
 			// 形を保つ塗りは形の外に出ないので余白に効かない
 			fills[k] = f.keep_shape->value ? FillMargin{} : FillMargin{ f.grow->value, f.blur->value, f.displace->value };
 		}
-		const int margin = compute_margin(fills, n, ui.edge_blur->value, video->object->is_filter_object());
+		// 先端の光（S9）は広がりの分だけ形の外に出る
+		fills[n] = ui.glow->value ? FillMargin{ 0.0, ui.glow_spread->value, 0.0 } : FillMargin{};
+		const int margin = compute_margin(fills, n + 1, ui.edge_blur->value, video->object->is_filter_object());
 		if (auto* data = static_cast<EffectData*>(video->userdata)) {
 			std::lock_guard<std::mutex> lock(data->mutex);
 			// 余白に効く値（塗り1〜5のぼかし）が変わったときもログに出す

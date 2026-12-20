@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "core/arrival.h"
+#include "core/char_order.h"
+#include "core/color_channel.h"
 #include "core/bridge.h"
 #include "core/distance.h"
 #include "core/fill.h"
@@ -34,6 +36,7 @@
 #include "shaders/blur_ps.h"
 #include "shaders/composite_ps.h"
 #include "shaders/final_ps.h"
+#include "shaders/glow_ps.h"
 #include "shaders/render_ps.h"
 
 namespace af2::engine {
@@ -56,6 +59,8 @@ struct FillSetting {
 	PIXEL_RGBA color{ 255, 255, 255, 255 };
 	std::vector<GradientStop> gradient;
 	int mapping = ui::kMapTrail;
+	int layer = 0;	// 塗り方「レイヤー」の番号（0 = なし）
+	bool tile = false;
 	double duration = 1.0, start = 0.0, end = 0.0;
 	int repeat = 1;
 	double grow = 0.0, blur = 0.0, displace = 0.0, displace_size = 50.0;
@@ -75,6 +80,12 @@ struct Settings {
 	NoiseSeedParams noise;
 	int layer = 0;	// 0 = なし
 	int layer_channel = ui::kChannelAlpha;
+	int edge_kind = ui::kEdgeDirection;
+	double edge_angle = 0.0;
+	int value_channel = ui::kChannelLuma;
+	double value_duration = 2.0, value_contrast = 100.0;
+	bool value_invert = false;
+	bool reverse = false;
 	double border = 1.0;  // 0〜1
 	// 速度マップ
 	double map_influence = 100.0;
@@ -84,8 +95,12 @@ struct Settings {
 	TurbulenceParams turbulence;
 	int map_layer = 0;
 	int map_channel = ui::kChannelLuma;
+	bool map_image = false;
+	int map_image_channel = ui::kChannelLuma;
 	// 境界とブリッジ
 	double border_expand = 0.0;
+	int wall_mode = ui::kWallNone;
+	double wall_threshold = 0.5;
 	bool bridge_auto = true;
 	double bridge_max_distance = 0.0;  // 0 = 無制限
 	bool bridge_lines = false;
@@ -101,6 +116,16 @@ struct Settings {
 	int composite = ui::kCompositeNone;
 	bool preview_input = false;
 	double char_delay = 0.0;  // 文字ごとの遅延（秒）
+	int char_order = ui::kOrderForward;
+	uint32_t char_seed = 0;
+	// 先端（S9）
+	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
+	uint32_t wobble_seed = 0;
+	bool glow = false;
+	int glow_fill = 1;
+	PIXEL_RGBA glow_color{ 255, 220, 150, 255 };
+	double glow_width = 15.0, glow_strength = 1.0, glow_spread = 10.0;
+	int glow_blend = ui::kGlowAdd;
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -129,6 +154,13 @@ Settings read_settings() {
 	s.noise.seed = static_cast<uint32_t>(std::lround(std::max(ui.noise_seed->value, 0.0)));
 	s.layer = static_cast<int>(std::lround(ui.source_layer->value));
 	s.layer_channel = ui.source_channel->value;
+	s.edge_kind = ui.edge_kind->value;
+	s.edge_angle = ui.edge_angle->value;
+	s.value_channel = ui.value_channel->value;
+	s.value_duration = std::max(ui.value_duration->value, 0.0);
+	s.value_contrast = std::max(ui.value_contrast->value, 0.0);
+	s.value_invert = ui.value_invert->value;
+	s.reverse = ui.reverse->value;
 	s.border = ui.border_strength->value / 100.0;
 	s.map_influence = ui.map_influence->value;
 	s.map_border = ui.map_border->value;
@@ -151,7 +183,11 @@ Settings read_settings() {
 	s.turbulence.seed = static_cast<uint32_t>(std::lround(std::max(ui.turb_seed->value, 0.0)));
 	s.map_layer = static_cast<int>(std::lround(ui.map_layer->value));
 	s.map_channel = ui.map_channel->value;
+	s.map_image = ui.map_image->value;
+	s.map_image_channel = ui.map_image_channel->value;
 	s.border_expand = ui.border_expand->value;
+	s.wall_mode = ui.wall_mode->value;
+	s.wall_threshold = std::clamp(ui.wall_threshold->value / 100.0, 0.0, 1.0);
 	s.bridge_auto = ui.bridge_auto->value;
 	s.bridge_max_distance = std::max(ui.bridge_max_distance->value, 0.0);
 	s.bridge_lines = ui.bridge_lines->value;
@@ -170,6 +206,8 @@ Settings read_settings() {
 		const auto& u = ui.fill[k];
 		auto& f = s.fills[k];
 		f.mode = u.mode->value;
+		f.layer = static_cast<int>(std::lround(std::max(u.layer->value, 0.0)));
+		f.tile = u.tile->value;
 		f.color = u.color->value.get_color();
 		const int num = std::clamp(u.gradient->num, 0, ui::kGradientColors);
 		for (int i = 0; i < num; i++) {
@@ -195,6 +233,19 @@ Settings read_settings() {
 	s.composite = ui.composite->value;
 	s.preview_input = ui.preview_input->value;
 	s.char_delay = std::max(ui.char_delay->value, 0.0);
+	s.char_order = ui.char_order->value;
+	s.char_seed = static_cast<uint32_t>(std::lround(std::max(ui.char_seed->value, 0.0)));
+	s.wobble_amount = std::max(ui.wobble_amount->value, 0.0);
+	s.wobble_size = std::max(ui.wobble_size->value, 1.0);
+	s.wobble_speed = std::max(ui.wobble_speed->value, 0.0);
+	s.wobble_seed = static_cast<uint32_t>(std::lround(std::max(ui.wobble_seed->value, 0.0)));
+	s.glow = ui.glow->value;
+	s.glow_fill = std::clamp(ui.glow_fill->value, 1, ui::kMaxFills);
+	s.glow_color = ui.glow_color->value.get_color();
+	s.glow_width = std::max(ui.glow_width->value, 0.0);
+	s.glow_strength = std::max(ui.glow_strength->value / 100.0, 0.0);
+	s.glow_spread = std::max(ui.glow_spread->value, 0.0);
+	s.glow_blend = ui.glow_blend->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	s.resolution = ui.resolution->value;
@@ -433,7 +484,8 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int
 	for (size_t i = 0; i < px.size(); i++) {
 		const auto& p = px[i];
 		const float a = p.a / 255.0f;
-		value.pixels[i] = channel == ui::kChannelAlpha ? a : (0.299f * p.r + 0.587f * p.g + 0.114f * p.b) / 255.0f * a;
+		(void)a;
+		value.pixels[i] = channel_value(p.r, p.g, p.b, p.a, static_cast<ColorChannel>(channel), true);
 	}
 	hash = hash_bytes(px.data(), px.size() * sizeof(PIXEL_RGBA), static_cast<uint64_t>(channel));
 	return true;
@@ -488,6 +540,18 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hs.add(s.drive);
 		hs.add(s.speed);
 		hs.add_bytes(d->speed.key.data(), d->speed.key.size());	 // 秒 → t の表
+	} else if (s.source == ui::kSourceEdge) {
+		hs.add(s.edge_kind);
+		if (s.edge_kind == ui::kEdgeDirection) hs.add(s.edge_angle);
+	} else if (s.source == ui::kSourceBrightness) {
+		hs.add(s.value_channel);
+		hs.add(s.value_duration);
+		hs.add(s.value_contrast);
+		hs.add(s.value_invert);
+		hs.add(s.drive);
+		hs.add(s.speed);
+		hs.add_bytes(d->speed.key.data(), d->speed.key.size());
+		hs.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));  // 色を使う
 	} else {
 		hs.add(s.layer);
 		hs.add(s.layer_channel);
@@ -526,6 +590,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 		hf.add(t.contrast);
 		hf.add(t.seed);
 	}
+	// 元画像の明るさ・色を速度マップに（S9）と、線画の線（S9）。どちらも色を使う
+	hf.add(s.map_image);
+	if (s.map_image) hf.add(s.map_image_channel);
+	hf.add(s.wall_mode);
+	if (s.wall_mode != ui::kWallNone) hf.add(s.wall_threshold);
+	if (s.map_image || s.wall_mode != ui::kWallNone) hf.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));
 	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
 	double max_grow = 0.0;
 	for (int k = 0; k < s.fill_count; k++)
@@ -617,7 +687,31 @@ bool render(FILTER_PROC_VIDEO* v) {
 		in.turbulence = s.turbulence;
 		in.map_layer = std::move(map_layer_value);
 		in.map_influence = s.map_influence;
-		in.source = s.source == ui::kSourcePoints ? SourceKind::Points : s.source == ui::kSourceNoise ? SourceKind::Noise : SourceKind::Layer;
+		in.source = s.source == ui::kSourcePoints		? SourceKind::Points
+					: s.source == ui::kSourceNoise		? SourceKind::Noise
+					: s.source == ui::kSourceEdge		? SourceKind::Edge
+					: s.source == ui::kSourceBrightness ? SourceKind::Brightness
+														: SourceKind::Layer;
+		// 元画像の色の値（アルファで割っていない色。透明な所は使わない）
+		auto own_channel = [&](int channel) {
+			ImageF img(w, h);
+			for (size_t i = 0; i < pixels.size(); i++) {
+				const auto& p = pixels[i];
+				img.pixels[i] = channel_value(p.r, p.g, p.b, p.a, static_cast<ColorChannel>(channel), false);
+			}
+			return img;
+		};
+		if (s.source == ui::kSourceBrightness) {
+			in.source_value = own_channel(s.value_channel);
+			in.value_duration = s.value_duration;
+			in.value_contrast = s.value_contrast;
+			in.value_invert = s.value_invert;
+		}
+		in.edge_mode = s.edge_kind == ui::kEdgeOutline ? EdgeMode::Outline : EdgeMode::Direction;
+		in.edge_angle = s.edge_angle;
+		if (s.map_image) in.map_image = own_channel(s.map_image_channel);
+		if (s.wall_mode != ui::kWallNone)
+			in.wall = line_walls(in.alpha, own_channel(ui::kChannelLuma), s.wall_mode == ui::kWallDark, s.wall_threshold);
 		for (int k = 0; k < s.point_count; k++) {
 			const auto& p = s.points[k];
 			in.points.push_back(Source{ p.x + w * 0.5, p.y + h * 0.5, p.radius, sec_to_t(p.delay) });
@@ -680,10 +774,14 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const double progress_speed = s.speed > 1e-6 ? s.speed : 1.0;
 	std::function<double(double)> sec_of_t;
 	std::function<double(double)> t_of_progress;  // 進行度が動くときだけ：秒 → その秒の進行度の t
-	// 文字ごとの遅延：個別オブジェクトの番号 × 遅延 だけ時間を遅らせて t を読む（Tは変わらない）
-	const double delay_sec = v->object->num > 1 ? std::max(v->object->index, 0) * s.char_delay : 0.0;
+	// 文字ごとの遅延：個別オブジェクトの順位（順番の設定。S9）× 遅延 だけ時間を遅らせて t を読む（Tは変わらない）
+	const auto* obj = v->object;
+	const double rank = obj->num > 1 ? char_rank(std::max(obj->index, 0), obj->num, static_cast<CharOrder>(s.char_order), s.char_seed) : 0.0;
+	const double delay_sec = rank * s.char_delay;
+	// 逆再生（S9）：オブジェクトの最後から読む（最後のフレームの絵が最初に出て、塗られた逆の順に消える）
+	const double frame_now = s.reverse ? std::max(obj->frame_total - 1, 0) - obj->frame : obj->frame;
 	if (s.drive == ui::kDriveSpeed) {
-		const double frame = v->object->frame - delay_sec * table.fps();
+		const double frame = frame_now - delay_sec * table.fps();
 		t_now = table.t_at_frame(frame);
 		now_sec = frame / std::max(table.fps(), 1e-6);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
@@ -691,7 +789,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
 		// 「その秒の進行度」から作る（進行度のイージングが、塗り2〜5や文字ごとの遅延にもそのまま遅れて付く）
 		const double vmax = c.visible_t_max;
-		now_sec = (v->object->frame - delay_sec * fps_of(v)) / fps_of(v);
+		now_sec = (frame_now - delay_sec * fps_of(v)) / fps_of(v);
 		t_now = tl->t_at(now_sec, vmax);
 		t_of_progress = [tl, vmax](double sec) { return tl->t_at(sec, vmax); };
 		sec_of_t = [tl, vmax](double t) { return tl->sec_reaching(t, vmax); };
@@ -699,10 +797,10 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// 進行度が動かないとき（キーフレームなし）や読めないとき：t を「速度」欄の値で秒に直す（前の動き）
 		// 文字ごとの遅延：遅延の分だけ前のフレームで進行度を読む。読めなければ今の t から遅延の分を引く
 		double progress = s.progress, shift_t = 0.0;
-		if (delay_sec > 0.0) {
+		if (delay_sec > 0.0 || s.reverse) {
 			double p = 0.0;
-			if (track_at(v, d, kProgressItem, s.progress, v->object->frame - delay_sec * fps_of(v), p)) {
-				progress = v->object->frame - delay_sec * fps_of(v) < 0.0 ? 0.0 : p;
+			if (track_at(v, d, kProgressItem, s.progress, frame_now - delay_sec * fps_of(v), p)) {
+				progress = frame_now - delay_sec * fps_of(v) < 0.0 ? 0.0 : p;
 			} else {
 				shift_t = delay_sec * progress_speed;
 			}
@@ -746,6 +844,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const LPCWSTR kTable = L"resource:af2_table";
 	const LPCWSTR kGeom = L"resource:af2_geom";
 	const LPCWSTR kLayer = L"resource:af2_layer";
+	const LPCWSTR kFillLayer = L"resource:af2_fill_layer";
 	const LPCWSTR kTmp = L"resource:af2_tmp";
 	const LPCWSTR kAcc[2] = { L"resource:af2_acc0", L"resource:af2_acc1" };
 	std::vector<LPCWSTR> made;
@@ -810,10 +909,13 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int table_n, grad_n, grad_row;
 		float grow, displace, displace_size;
 		uint32_t seed;
-		int keep_shape, unused[3];
+		int keep_shape;
+		float wob_amp, wob_size, wob_time;
+		uint32_t wob_seed;
+		int tile, unused[2];
 		float bands[kMaxBands][4];
 	};
-	static_assert(sizeof(RenderParams) == 112 + kMaxBands * 16, "constant buffer size");
+	static_assert(sizeof(RenderParams) == 128 + kMaxBands * 16, "constant buffer size");
 	auto render_params = [&](int k, int view) {
 		const auto& f = s.fills[k];
 		RenderParams rp{};
@@ -847,9 +949,40 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.displace_size = static_cast<float>(f.displace_size);
 		rp.seed = f.seed;
 		rp.keep_shape = f.keep_shape ? 1 : 0;
+		rp.wob_amp = static_cast<float>(s.wobble_amount);
+		rp.wob_size = static_cast<float>(s.wobble_size);
+		rp.wob_time = static_cast<float>(now_sec * s.wobble_speed);
+		rp.wob_seed = s.wobble_seed;
+		rp.tile = f.tile ? 1 : 0;
 		return rp;
 	};
-	LPCWSTR render_res[] = { kSrc, kArrival, kTable, kGeom };
+	// 塗り方「レイヤー」の画像（S9）。使わない塗りと読めないときは1×1の透明
+	static const uint16_t kClear[4] = { 0, 0, 0, 0 };
+	bool fill_layer_made = false;
+	auto prepare_fill_layer = [&](int k) {
+		if (fill_layer_made) {
+			v->release_image_resource(kFillLayer);
+			fill_layer_made = false;
+		}
+		const auto& f = s.fills[k];
+		bool ok = false;
+		if (f.mode == ui::kFillLayer && f.layer > 0) {
+			wchar_t name[32];
+			std::swprintf(name, 32, L"layer:%d", f.layer - 1);	// 0始まり（docs/05 #12）
+			ok = v->copy_image_resource(kFillLayer, name);
+			const int state = ok ? 1 : 0;
+			if (d->last_fill_layer[k] != f.layer || d->last_fill_layer_state[k] != state) {
+				d->last_fill_layer[k] = f.layer;
+				d->last_fill_layer_state[k] = state;
+				if (ok) log::info(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読んだ", k + 1, f.layer, name);
+				else log::warn(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読めない", k + 1, f.layer, name);
+			}
+		}
+		if (!ok) ok = v->set_image_resource_data(kFillLayer, kClear, 1, 1, 8, INPUT_PIXEL_FORMAT::HF64);
+		fill_layer_made = ok;
+		return ok;
+	};
+	LPCWSTR render_res[] = { kSrc, kArrival, kTable, kGeom, kFillLayer };
 	auto run = [&](const BYTE* code, int size, LPCWSTR target, LPCWSTR* res, int n, void* params, int params_size, const wchar_t* what) {
 		const bool ok = v->exec_pixelshader_data(code, size, target, res, n, params, params_size, nullptr, nullptr);
 		if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗（%ls）", what);
@@ -860,7 +993,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	if (s.view != ui::kViewResult) {
 		const int view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 4;
 		RenderParams rp = render_params(0, view);
-		const bool ok = run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", render_res, 4, &rp, static_cast<int>(sizeof(rp)), L"確認表示");
+		const bool ok = prepare_fill_layer(0) &&
+						run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"確認表示");
+		if (fill_layer_made) v->release_image_resource(kFillLayer);
 		release_all();
 		return ok;
 	}
@@ -896,7 +1031,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 	for (int k : order) {
 		const auto& f = s.fills[k];
 		RenderParams rp = render_params(k, 0);
-		ok = ok && run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 4, &rp, static_cast<int>(sizeof(rp)), L"塗り");
+		ok = ok && prepare_fill_layer(k) &&
+			 run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"塗り");
 		if (ok && f.blur > 0.0) {
 			// 半径 = ぼかし（3σ）。大きいときは片側64個に間引く
 			BlurParams bp{};
@@ -919,6 +1055,58 @@ bool render(FILTER_PROC_VIDEO* v) {
 		cur = 1 - cur;
 		first = false;
 		if (!ok) break;
+	}
+	if (fill_layer_made) {
+		v->release_image_resource(kFillLayer);
+		fill_layer_made = false;
+	}
+	// 先端の光（S9）：選んだ塗りの1本目の帯の先端から「幅」px を光らせ、広げて重ねる
+	if (ok && s.glow && !order.empty()) {
+		const auto& gf = s.fills[std::min(s.glow_fill, s.fill_count) - 1];
+		const auto bands = make_bands(now_sec, gf.start, gf.end, gf.repeat, gf.duration, t_of_sec);
+		struct GlowParams {
+			float t_front, t_scale, width, strength;
+			float color[4];
+			float wob_amp, wob_size, wob_time;
+			uint32_t wob_seed;
+			int antialias, unused[3];
+		} gp{};
+		static_assert(sizeof(GlowParams) == 64, "constant buffer size");
+		gp.t_front = bands.empty() ? -1e30f : bands[0].t_start;
+		gp.t_scale = c.packed.scale;
+		gp.width = static_cast<float>(s.glow_width);
+		gp.strength = static_cast<float>(s.glow_strength);
+		gp.color[0] = s.glow_color.r / 255.0f;
+		gp.color[1] = s.glow_color.g / 255.0f;
+		gp.color[2] = s.glow_color.b / 255.0f;
+		gp.color[3] = 1.0f;
+		gp.wob_amp = static_cast<float>(s.wobble_amount);
+		gp.wob_size = static_cast<float>(s.wobble_size);
+		gp.wob_time = static_cast<float>(now_sec * s.wobble_speed);
+		gp.wob_seed = s.wobble_seed;
+		gp.antialias = s.antialias ? 1 : 0;
+		LPCWSTR rg[] = { kSrc, kArrival };
+		ok = run(g_glow_ps, static_cast<int>(sizeof(g_glow_ps)), kLayer, rg, 2, &gp, static_cast<int>(sizeof(gp)), L"先端の光");
+		if (ok && s.glow_spread > 0.0) {
+			BlurParams bp{};
+			bp.sigma = static_cast<float>(s.glow_spread / 3.0);
+			bp.taps = std::clamp(static_cast<int>(std::ceil(s.glow_spread)), 1, 64);
+			bp.stride = static_cast<float>(s.glow_spread / bp.taps);
+			bp.keep_shape = 0;
+			LPCWSTR r0[] = { kLayer, kSrc };
+			bp.dir[0] = 1;
+			bp.dir[1] = 0;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 2, &bp, static_cast<int>(sizeof(bp)), L"光の広がり（横）");
+			LPCWSTR r1[] = { kTmp, kSrc };
+			bp.dir[0] = 0;
+			bp.dir[1] = 1;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 2, &bp, static_cast<int>(sizeof(bp)), L"光の広がり（縦）");
+		}
+		const int mode = s.glow_blend == ui::kGlowScreen ? ui::kBlendScreen : s.glow_blend == ui::kGlowNormal ? ui::kBlendNormal : ui::kBlendAdd;
+		CompositeParams cp{ mode, 1.0f, 0, 0 };
+		LPCWSTR r2[] = { kAcc[cur], kLayer };
+		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"光を重ねる");
+		cur = 1 - cur;
 	}
 	struct FinalParams {
 		int composite, has_fill, preview;

@@ -33,6 +33,7 @@
 #include "core/half.h"
 #include "core/image.h"
 #include "core/parallel.h"
+#include "core/color_channel.h"
 #include "core/pipeline.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
@@ -304,6 +305,65 @@ int cmd_arrival_noise(int argc, char** argv) {
 	auto st = af2::fast_marching(f, {}, t, &init);
 	std::printf("%dx%d ノイズ始点 届いた %d px、Tの最大 %.1f\n", img.width, img.height, st.known, st.t_max);
 	return write_outputs(img, alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
+}
+
+// S9 の始点と境界：pipeline を通して T と各秒を書き出す
+//   mode：edge（a = 向き°）、outline、bright（a = 種類 1輝度/2赤/3緑/4青/5彩度、b = 持続時間秒）、
+//         wall（a = しきい値%。暗い線を境界に。始点は中央の点）、mapimage（a = 種類。元画像の色を速度マップに。始点は中央の点）
+int cmd_arrival_s9(int argc, char** argv) {
+	if (argc < 5) return 2;
+	auto arg = [&](int i, double def) { return argc > i ? std::atof(argv[i]) : def; };
+	const std::string mode = argv[4];
+	const double a = arg(5, 0.0), b = arg(6, 2.0), border = arg(7, 100.0) / 100.0, speed = arg(8, 200.0);
+	const int seconds = static_cast<int>(arg(9, 3.0));
+	af2::ImageRgba8 img;
+	if (!load_png(argv[2], img)) return 1;
+	af2::SpeedTable table;
+	table.build_constant(speed, 30.0, 1.0, 30 * (seconds + 1) + 1);
+	af2::ArrivalInput in;
+	in.alpha = alpha_of(img);
+	in.border = border;
+	in.need_geom = false;
+	in.sec_to_t = [&](double sec) { return table.t_at_sec(sec); };
+	auto channel_img = [&](int ch) {
+		af2::ImageF v(img.width, img.height);
+		for (size_t i = 0; i < img.pixels.size(); i++) {
+			const auto& p = img.pixels[i];
+			v.pixels[i] = af2::channel_value(p.r, p.g, p.b, p.a, static_cast<af2::ColorChannel>(ch), false);
+		}
+		return v;
+	};
+	in.source = af2::SourceKind::Points;
+	in.points.push_back(af2::Source{ img.width * 0.5, img.height * 0.5, 4.0, 0.0 });
+	if (mode == "edge" || mode == "outline") {
+		in.source = af2::SourceKind::Edge;
+		in.edge_mode = mode == "edge" ? af2::EdgeMode::Direction : af2::EdgeMode::Outline;
+		in.edge_angle = a;
+	} else if (mode == "bright") {
+		in.source = af2::SourceKind::Brightness;
+		in.source_value = channel_img(static_cast<int>(a));
+		in.value_duration = b;
+	} else if (mode == "wall") {
+		in.wall = af2::line_walls(in.alpha, channel_img(1), true, a / 100.0);
+		in.bridge_auto = b > 0.0;	// b = 1 なら自動ブリッジ（区切られた所へ順に渡る）
+		in.bridge_thickness = 3.0;
+	} else if (mode == "mapimage") {
+		in.map_image = channel_img(static_cast<int>(a));
+		in.map_influence = 100.0;
+	} else {
+		return 2;
+	}
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 4);
+	af2::ImageF t(img.width, img.height), f(img.width, img.height), strength(img.width, img.height);
+	for (size_t i = 0; i < img.pixels.size(); i++) {
+		t.pixels[i] = af2::unpack_arrival_t(out.packed, i);
+		f.pixels[i] = af2::half_to_float(out.packed.data[i * 4 + 2]);
+		strength.pixels[i] = af2::half_to_float(out.packed.data[i * 4 + 3]) - 1.0f;
+	}
+	std::printf("%dx%d %s 届いた %d px、見えている所の T の最大 %.1f\n", img.width, img.height, mode.c_str(), out.fmm.known, out.visible_t_max);
+	return write_outputs(img, in.alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
 }
 
 // 速度マップ：kinds は "border,flow,turb" のように並べる。<prefix>_map.png（白黒）と T・各秒
@@ -762,6 +822,7 @@ void usage() {
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
+				 "  af2cli arrival-s9 <in.png> <out_prefix> <edge|outline|bright|wall|mapimage> [a b border% speed seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
 				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
 				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n"
@@ -852,6 +913,7 @@ int main(int argc, char** argv) {
 	else if (cmd == "arrival-points") rc = cmd_arrival_points(argc, argv);
 	else if (cmd == "arrival-noise") rc = cmd_arrival_noise(argc, argv);
 	else if (cmd == "arrival-map") rc = cmd_arrival_map(argc, argv);
+	else if (cmd == "arrival-s9") rc = cmd_arrival_s9(argc, argv);
 	else if (cmd == "gen-strokes") rc = cmd_gen_strokes(argc, argv);
 	else if (cmd == "arrival-bridge") rc = cmd_arrival_bridge(argc, argv);
 	else if (cmd == "fill-seq") rc = cmd_fill_seq(argc, argv);

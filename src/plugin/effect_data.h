@@ -68,6 +68,7 @@ struct EffectData {
 	ProgressCache progress;
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
+	int last_fill_layer[5] = { -1, -1, -1, -1, -1 }, last_fill_layer_state[5] = { -2, -2, -2, -2, -2 };	// 塗り方「レイヤー」のログ用（S9）
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
 
 	// キャッシュの大きさを変える（合計も直す）。mutex を持って呼ぶ

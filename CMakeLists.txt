@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.8.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.9.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -37,6 +37,7 @@ add_library(af2core STATIC
 	src/core/pipeline.cpp
 	src/core/resample.cpp
 	src/core/progress_timeline.cpp
+	src/core/char_order.cpp
 )
 target_include_directories(af2core PUBLIC src)
 # S8：前処理を並列に動かす（std::thread）
@@ -139,6 +140,7 @@ if(AF2_BUILD_PLUGIN)
 		blur_ps
 		composite_ps
 		final_ps
+		glow_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})

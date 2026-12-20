@@ -28,4 +28,16 @@ void noise_seeds(int width, int height, const NoiseSeedParams& p, const std::fun
 // value：別レイヤーの値（0〜1）。中心を合わせて等倍で置く（決定事項）
 void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, ImageF& strength);
 
+// 明るさ始点（S9）：value（0〜1、元画像の明るさや色）が高い所ほど早く始まる。T₀ = t((1 − v') × 持続時間)
+// v' = コントラストを掛けた値（invert なら 1 − v を使う）。始点の強さは v'
+void value_seeds(const ImageF& value, double duration, double contrast_percent, bool invert,
+				 const std::function<double(double)>& sec_to_t, ImageF& initial, ImageF& strength);
+
+// 辺始点（S9）。alpha は通れる所（A ≧ 0.5 を形とする）
+//   一方向：angle_deg の向き（0 = 左から右、90 = 上から下）に進む線が、形のかたまりごとに最初に触れた所から始まる。
+//           かたまりの始まる t = 線がそこまで進んだ距離（px。速さ1で、その後の広がりと同じ速さ）
+//   外周：形の縁（透明な所や画像の端と接するピクセル）から同時に始まる
+enum class EdgeMode { Direction = 0, Outline = 1 };
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength);
+
 } // namespace af2

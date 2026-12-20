@@ -55,6 +55,8 @@ ArrivalInput scaled_field_input(const ArrivalInput& in, double r, int threads) {
 	const int w = scaled_size(in.alpha.width, r), h = scaled_size(in.alpha.height, r);
 	lo.alpha = resize_image(in.alpha, w, h, threads);
 	if (!in.luma.empty()) lo.luma = resize_image(in.luma, w, h, threads);
+	if (!in.wall.empty()) lo.wall = resize_image(in.wall, w, h, threads);
+	if (!in.map_image.empty()) lo.map_image = resize_image(in.map_image, w, h, threads);
 	lo.border = in.border;
 	lo.border_expand = in.border_expand * r;
 	lo.bridge_auto = in.bridge_auto;
@@ -124,6 +126,8 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	// 境界の拡張
 	auto t0 = Clock::now();
 	ImageF shape = in.alpha;
+	if (!in.wall.empty())  // 線画の線は境界（形から抜く）
+		for (size_t i = 0; i < shape.pixels.size(); i++) shape.pixels[i] *= 1.0f - std::clamp(in.wall.pixels[i], 0.0f, 1.0f);
 	expand_border(shape, in.border_expand, threads);
 	tm.add("境界の拡張", ms_since(t0));
 
@@ -149,6 +153,7 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 			layer_map(w, h, in.map_layer, map);
 			multiply_into(m, map);
 		}
+		if (!in.map_image.empty()) multiply_into(m, in.map_image);
 		tm.add("速度マップ", ms_since(t1));
 	});
 
@@ -210,6 +215,12 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		const ImageF lv = r == 1.0 ? in.layer_value
 								   : resize_image(in.layer_value, scaled_size(in.layer_value.width, r), scaled_size(in.layer_value.height, r));
 		layer_seeds(cw, ch, lv, initial, strength);
+	} else if (in.source == SourceKind::Brightness && !in.source_value.empty()) {
+		const ImageF sv = r == 1.0 ? in.source_value : resize_image(in.source_value, cw, ch, threads);
+		auto sec_to_t = [&](double sec) { return in.sec_to_t(sec) * r; };
+		value_seeds(sv, in.value_duration, in.value_contrast, in.value_invert, sec_to_t, initial, strength);
+	} else if (in.source == SourceKind::Edge) {
+		edge_seeds(f.reach, in.edge_mode, in.edge_angle, initial, strength);
 	} else if (in.source == SourceKind::Points) {
 		strength = ImageF(cw, ch, 0.0f);
 		for (Source src : in.points) {
@@ -239,6 +250,11 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("出力の大きさに戻す", ms_since(t0));
 	}
 	const ImageF& speed = r != 1.0 ? speed_full : f.speed;
+	if (!in.wall.empty()) {
+		t0 = Clock::now();
+		fill_walls(in.alpha, in.wall, t);
+		tm.add("線を埋める", ms_since(t0));
+	}
 
 	// 形の外の T を延ばす（もう1回 FMM）と、T を詰める作業を並べて動かす
 	ImageF ext;

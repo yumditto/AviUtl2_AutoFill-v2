@@ -1,5 +1,9 @@
 #include "core/seeds.h"
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 #include "core/fmm.h"
 #include "core/noise.h"
 
@@ -36,6 +40,87 @@ void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, Im
 			if (v >= 0.5f) {
 				initial.at(i, j) = 0.0f;
 				strength.at(i, j) = 1.0f;
+			}
+		}
+	}
+}
+
+void value_seeds(const ImageF& value, double duration, double contrast_percent, bool invert,
+				 const std::function<double(double)>& sec_to_t, ImageF& initial, ImageF& strength) {
+	initial = ImageF(value.width, value.height, kNever);
+	strength = ImageF(value.width, value.height, 0.0f);
+	const double k = std::max(contrast_percent, 0.0) / 100.0;
+	for (size_t i = 0; i < value.pixels.size(); i++) {
+		double v = std::clamp(static_cast<double>(value.pixels[i]), 0.0, 1.0);
+		if (invert) v = 1.0 - v;
+		v = std::clamp((v - 0.5) * k + 0.5, 0.0, 1.0);
+		initial.pixels[i] = static_cast<float>(sec_to_t((1.0 - v) * duration));
+		strength.pixels[i] = static_cast<float>(v);
+	}
+}
+
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength) {
+	const int w = alpha.width, h = alpha.height;
+	initial = ImageF(w, h, kNever);
+	strength = ImageF(w, h, 0.0f);
+	auto solid = [&](int x, int y) { return alpha.inside(x, y) && alpha.at(x, y) >= 0.5f; };
+	if (mode == EdgeMode::Outline) {
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				if (!solid(x, y)) continue;
+				if (!solid(x - 1, y) || !solid(x + 1, y) || !solid(x, y - 1) || !solid(x, y + 1)) {
+					initial.at(x, y) = 0.0f;
+					strength.at(x, y) = 1.0f;
+				}
+			}
+		}
+		return;
+	}
+	// 一方向：形のかたまり（8近傍）ごとに、線が最初に触れる位置を探す
+	const double rad = angle_deg * 3.14159265358979323846 / 180.0;
+	const double dx = std::cos(rad), dy = std::sin(rad);
+	auto proj = [&](int x, int y) { return (x + 0.5) * dx + (y + 0.5) * dy; };
+	std::vector<int> label(static_cast<size_t>(w) * static_cast<size_t>(h), -1);
+	std::vector<double> comp_min;
+	std::vector<int> stack;
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const size_t i0 = static_cast<size_t>(y) * w + x;
+			if (label[i0] >= 0 || !solid(x, y)) continue;
+			const int id = static_cast<int>(comp_min.size());
+			double m = proj(x, y);
+			label[i0] = id;
+			stack.assign(1, static_cast<int>(i0));
+			while (!stack.empty()) {
+				const int i = stack.back();
+				stack.pop_back();
+				const int cx = i % w, cy = i / w;
+				m = std::min(m, proj(cx, cy));
+				for (int oy = -1; oy <= 1; oy++) {
+					for (int ox = -1; ox <= 1; ox++) {
+						const int nx = cx + ox, ny = cy + oy;
+						if ((ox == 0 && oy == 0) || !solid(nx, ny)) continue;
+						const size_t j = static_cast<size_t>(ny) * w + nx;
+						if (label[j] >= 0) continue;
+						label[j] = id;
+						stack.push_back(static_cast<int>(j));
+					}
+				}
+			}
+			comp_min.push_back(m);
+		}
+	}
+	if (comp_min.empty()) return;
+	const double g = *std::min_element(comp_min.begin(), comp_min.end());
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const int id = label[static_cast<size_t>(y) * w + x];
+			if (id < 0) continue;
+			const double m = comp_min[static_cast<size_t>(id)];
+			const double pj = proj(x, y);
+			if (pj <= m + 1.0) {	// 最初に触れた所から1pxの帯。始まる t は線がそのピクセルに届いた距離
+				initial.at(x, y) = static_cast<float>(pj - g);
+				strength.at(x, y) = 1.0f;
 			}
 		}
 	}

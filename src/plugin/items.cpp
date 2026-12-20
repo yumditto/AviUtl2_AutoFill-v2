@@ -19,7 +19,8 @@ using Op = FILTER_ITEM_HIDE_RULE::OPERATOR;
 // 選択肢（FILTER_ITEM_SELECT は非constのポインタを取るので静的な配列にする）
 FILTER_ITEM_SELECT::ITEM g_drive_list[] = { { L"速度", kDriveSpeed }, { L"進行度", kDriveProgress }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_source_list[] = {
-	{ L"点", kSourcePoints }, { L"ノイズ", kSourceNoise }, { L"レイヤー", kSourceLayer }, { nullptr, 0 } };
+	{ L"点", kSourcePoints }, { L"ノイズ", kSourceNoise }, { L"レイヤー", kSourceLayer },
+	{ L"辺", kSourceEdge },	  { L"明るさ", kSourceBrightness }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_count_list[] = { { L"1", 1 }, { L"2", 2 }, { L"3", 3 }, { L"4", 4 }, { L"5", 5 }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_view_list[] = { { L"結果", kViewResult },
 										   { L"始点", kViewSeeds },
@@ -27,12 +28,27 @@ FILTER_ITEM_SELECT::ITEM g_view_list[] = { { L"結果", kViewResult },
 										   { L"境界とブリッジ", kViewBorders },
 										   { L"到達時間", kViewArrival },
 										   { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_source_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_map_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_bridge_channel_list[] = { { L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { nullptr, 0 } };
+// レイヤーの値の取り方（S9で赤・緑・青・彩度を足した）。3つの項目で同じ並び
+#define AF2_CHANNELS                                                                                                       \
+	{ L"アルファ", kChannelAlpha }, { L"輝度", kChannelLuma }, { L"赤", kChannelRed }, { L"緑", kChannelGreen },               \
+		{ L"青", kChannelBlue }, { L"彩度", kChannelSaturation }, { nullptr, 0 }
+FILTER_ITEM_SELECT::ITEM g_source_channel_list[] = { AF2_CHANNELS };
+FILTER_ITEM_SELECT::ITEM g_map_channel_list[] = { AF2_CHANNELS };
+FILTER_ITEM_SELECT::ITEM g_bridge_channel_list[] = { AF2_CHANNELS };
+#undef AF2_CHANNELS
+// 元画像の明るさ・色（アルファは形そのものなので入れない）
+FILTER_ITEM_SELECT::ITEM g_value_channel_list[] = { { L"輝度", kChannelLuma }, { L"赤", kChannelRed },		{ L"緑", kChannelGreen },
+													{ L"青", kChannelBlue },	 { L"彩度", kChannelSaturation }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_map_image_channel_list[] = { { L"輝度", kChannelLuma }, { L"赤", kChannelRed },	   { L"緑", kChannelGreen },
+														{ L"青", kChannelBlue },	 { L"彩度", kChannelSaturation }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_edge_kind_list[] = { { L"一方向", kEdgeDirection }, { L"外周", kEdgeOutline }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_wall_list[] = { { L"なし", kWallNone }, { L"暗い線", kWallDark }, { L"明るい線", kWallBright }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_char_order_list[] = { { L"前から", kOrderForward },	 { L"後ろから", kOrderBackward }, { L"ランダム", kOrderRandom },
+												 { L"中央から", kOrderFromCenter }, { L"外側から", kOrderFromOutside }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_glow_blend_list[] = { { L"加算", kGlowAdd }, { L"スクリーン", kGlowScreen }, { L"通常", kGlowNormal }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }, { L"エッジ検出", kOutlineEdges }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_fill_mode_list[] = {
-	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { nullptr, 0 } };
+	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { L"レイヤー", kFillLayer }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_mapping_list[] = { { L"軌跡", kMapTrail }, { L"到達順", kMapAge }, { L"フィット", kMapFit }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_blend_list[] = { { L"通常", kBlendNormal },
 											{ L"加算", kBlendAdd },
@@ -257,6 +273,7 @@ State* build() {
 	}
 	b.add<FILTER_ITEM_SEPARATOR>(L"共通");
 	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
+	it.reverse = b.add<FILTER_ITEM_CHECK>(L"逆再生", false);
 	it.view = b.add<FILTER_ITEM_SELECT>(L"表示", kViewResult, g_view_list);
 	b.reset_button();
 
@@ -284,6 +301,27 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
+	// 辺始点（S9）
+	b.add<FILTER_ITEM_GROUP>(L"辺始点", false);
+	b.hide(L"辺始点", L"始点", Op::NOT_EQUAL, kSourceEdge);
+	it.edge_kind = b.add<FILTER_ITEM_SELECT>(L"辺始点::種類", kEdgeDirection, g_edge_kind_list);
+	it.edge_angle = b.track(L"辺始点::向き", 0.0, -kAngleRange, kAngleRange, 0.1);
+	b.hide(L"辺始点::向き", L"辺始点::種類", Op::NOT_EQUAL, kEdgeDirection);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 明るさ始点（S9）
+	b.add<FILTER_ITEM_GROUP>(L"明るさ始点", false);
+	b.hide(L"明るさ始点", L"始点", Op::NOT_EQUAL, kSourceBrightness);
+	it.value_channel = b.add<FILTER_ITEM_SELECT>(L"明るさ始点::種類", kChannelLuma, g_value_channel_list);
+	it.value_duration = b.track(L"明るさ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
+	it.value_contrast = b.track(L"明るさ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
+	it.value_invert = b.add<FILTER_ITEM_CHECK>(L"明るさ始点::暗い所から", false);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
 	// 速度マップ
 	b.add<FILTER_ITEM_GROUP>(L"速度マップ", false);
 	it.map_influence = b.track(L"速度マップ::影響度", 100.0, -400.0, 400.0, 0.1);
@@ -294,6 +332,9 @@ State* build() {
 	it.map_turbulence = b.add<FILTER_ITEM_CHECK>(L"乱流ノイズ", false);
 	it.map_layer = b.track(L"速度マップ::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
 	it.map_channel = b.add<FILTER_ITEM_SELECT>(L"速度マップ::チャンネル", kChannelLuma, g_map_channel_list);
+	it.map_image = b.add<FILTER_ITEM_CHECK>(L"元画像の色", false);
+	it.map_image_channel = b.add<FILTER_ITEM_SELECT>(L"元画像の色::種類", kChannelLuma, g_map_image_channel_list);
+	b.hide(L"元画像の色::種類", L"元画像の色", Op::EQUAL, 0);
 	b.hide(L"境界で減速::ぼかし", L"境界で減速", Op::EQUAL, 0);
 	b.hide(L"境界で減速::侵食", L"境界で減速", Op::EQUAL, 0);
 
@@ -332,6 +373,9 @@ State* build() {
 	// 境界とブリッジ
 	b.add<FILTER_ITEM_GROUP>(L"境界とブリッジ", false);
 	it.border_expand = b.track(L"境界の拡張", 0.0, -100.0, 100.0, 0.1);
+	it.wall_mode = b.add<FILTER_ITEM_SELECT>(L"線画::線を境界に", kWallNone, g_wall_list);
+	it.wall_threshold = b.track(L"線画::しきい値", 50.0, 0.0, 100.0, 0.1);
+	b.hide(L"線画::しきい値", L"線画::線を境界に", Op::EQUAL, kWallNone);
 	it.bridge_auto = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::自動", true);
 	it.bridge_max_distance = b.track(L"ブリッジ::最大距離", 0.0, 0.0, 5000.0, 1.0, L"無制限");
 	it.bridge_lines = b.add<FILTER_ITEM_CHECK>(L"ブリッジ::線", false);
@@ -370,6 +414,10 @@ State* build() {
 		f.gradient->value[1].position = 10000;
 		LPCWSTR mapping = n(L"割り当て");
 		f.mapping = b.add<FILTER_ITEM_SELECT>(mapping, kMapTrail, g_mapping_list);
+		LPCWSTR layer = n(L"レイヤー");
+		f.layer = b.track(layer, 0.0, 0.0, 1000.0, 1.0, L"なし");
+		LPCWSTR tile = n(L"並べる");
+		f.tile = b.add<FILTER_ITEM_CHECK>(tile, false);
 		f.duration = b.track(n(L"持続時間"), 1.0, 0.01, 100.0, 0.01);
 		f.start = b.track(n(L"開始"), 10.0 * (k - 1), 0.0, 1000.0, 0.1);	// 塗り1は0、2は10、3は20…（実機の要望）
 		f.end = b.track(n(L"終了"), 0.0, 0.0, 1000.0, 0.1, L"なし");
@@ -387,8 +435,31 @@ State* build() {
 		b.hide(color, mode, Op::NOT_EQUAL, kFillColor);
 		b.hide(gradient, mode, Op::NOT_EQUAL, kFillGradient);
 		b.hide(mapping, mode, Op::NOT_EQUAL, kFillGradient);
+		b.hide(layer, mode, Op::NOT_EQUAL, kFillLayer);
+		b.hide(tile, mode, Op::NOT_EQUAL, kFillLayer);
 		if (k >= 2) b.hide_after(sep, L"塗りの数", Op::LESS, k);
 	}
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端（S9）：ゆらぎと光
+	b.add<FILTER_ITEM_GROUP>(L"先端", false);
+	b.add<FILTER_ITEM_SEPARATOR>(L"ゆらぎ");
+	it.wobble_amount = b.track(L"ゆらぎ::強さ", 0.0, 0.0, 200.0, 0.1);
+	it.wobble_size = b.track(L"ゆらぎ::大きさ", 30.0, 1.0, 2000.0, 0.1);
+	it.wobble_speed = b.track(L"ゆらぎ::速さ", 1.0, 0.0, 100.0, 0.01);
+	it.wobble_seed = b.track(L"ゆらぎ::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.add<FILTER_ITEM_SEPARATOR>(L"光");
+	it.glow = b.add<FILTER_ITEM_CHECK>(L"光::光らせる", false);
+	it.glow_fill = b.add<FILTER_ITEM_SELECT>(L"光::塗り", 1, g_count_list);
+	it.glow_color = b.add<FILTER_ITEM_COLOR>(L"光::色", 0, PIXEL_RGBA(255, 220, 150, 255));
+	it.glow_width = b.track(L"光::幅", 15.0, 0.0, 500.0, 0.1);
+	it.glow_strength = b.track(L"光::強さ", 100.0, 0.0, 1000.0, 0.1);
+	it.glow_spread = b.track(L"光::広がり", 10.0, 0.0, 500.0, 0.1);
+	it.glow_blend = b.add<FILTER_ITEM_SELECT>(L"光::合成", kGlowAdd, g_glow_blend_list);
+	for (LPCWSTR target : { L"光::塗り", L"光::色", L"光::幅", L"光::強さ", L"光::広がり", L"光::合成" })
+		b.hide(target, L"光::光らせる", Op::EQUAL, 0);
 
 	b.reset_button();
 
@@ -399,6 +470,9 @@ State* build() {
 	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
 	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
 	it.char_delay = b.track(L"全体::文字ごとの遅延", 0.0, 0.0, 10.0, 0.01);
+	it.char_order = b.add<FILTER_ITEM_SELECT>(L"全体::順番", kOrderForward, g_char_order_list);
+	it.char_seed = b.track(L"順番::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.hide(L"順番::シード", L"全体::順番", Op::NOT_EQUAL, kOrderRandom);
 
 	b.reset_button();
 
