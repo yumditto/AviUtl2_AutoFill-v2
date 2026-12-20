@@ -57,6 +57,7 @@ struct ArrivalInput {
 
 	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
+	bool need_view = true;	 // 確認表示用の画像（形・橋・速度マップの half）を作る（表示＝速度マップ・境界とブリッジ、下地＝速度マップのとき）
 	double extend_px = 0.0;  // 形の外の T を延ばす距離（px。拡大する塗りがあるとき。0なら延ばさない）
 };
 

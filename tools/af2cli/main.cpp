@@ -822,7 +822,7 @@ void usage() {
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
-				 "  af2cli arrival-s9 <in.png> <out_prefix> <edge|outline|bright|wall|mapimage> [a b border% speed seconds]\n"
+				 "  af2cli arrival-s9 <in.png> <out_prefix> <edge|outline|bright|wall|mapimage> [a b border%% speed seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
 				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
 				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n"

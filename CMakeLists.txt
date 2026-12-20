@@ -140,7 +140,6 @@ if(AF2_BUILD_PLUGIN)
 		blur_ps
 		composite_ps
 		final_ps
-		glow_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})

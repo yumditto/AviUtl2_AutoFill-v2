@@ -139,7 +139,7 @@ float noise2(float2 x, uint s) {
 	return (vnoise(x, s) * 0.67 + vnoise(x * 2.0 + 17.0, s + 101u) * 0.33) * 2.0 - 1.0;
 }
 
-// 先端のゆらぎ（px）。2つの模様を逆向きに流して混ぜる（時間でなめらかに形が変わる）。glow_ps.hlsl と同じ
+// 先端のゆらぎ（px）。2つの模様を逆向きに流して混ぜる（時間でなめらかに形が変わる）
 float wobble(float2 xy) {
 	if (wob_amp <= 0.0) return 0.0;
 	float2 x = xy / max(wob_size, 1.0);

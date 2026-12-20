@@ -22,6 +22,8 @@ public:
 	double progress_at(double sec) const;
 	// sec 秒の t（t_max は 100% の t）。100% 以上は kFull
 	double t_at(double sec, double t_max) const;
+	// 進行度が progress になる秒のうち、near_sec にいちばん近い物（フレームの間は直線で）。見つからなければ false
+	bool sec_matching(double progress, double near_sec, double& out) const;
 	// t まで初めて届いた秒。届いていなければ最後の秒
 	double sec_reaching(double t, double t_max) const;
 

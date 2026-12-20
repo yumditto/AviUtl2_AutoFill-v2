@@ -5,6 +5,7 @@
 #include <cmath>
 #include <future>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 #include "core/arrival.h"
@@ -42,7 +43,13 @@ struct Timings {
 // threads > 1 なら別のスレッドで動かす。1なら呼んだ所で動かす
 template <typename F>
 std::future<void> run_task(int threads, F&& f) {
-	if (threads > 1) return std::async(std::launch::async, std::forward<F>(f));
+	if (threads > 1) {
+		try {
+			return std::async(std::launch::async, f);
+		} catch (const std::system_error&) {
+			// スレッドを作れないときは呼んだ所で動かす（落ちないように）
+		}
+	}
 	f();
 	std::promise<void> p;
 	p.set_value();
@@ -180,13 +187,17 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	map_task.get();
 	apply_speed_map(f.speed, m, in.map_influence);
 
-	// 確認表示用の half（出力の大きさ）
-	t0 = Clock::now();
-	to_half(shape, f.width, f.height, f.shape_half, threads);
-	to_half(bridge, f.width, f.height, f.bridge_half, threads);
+	// 確認表示用の half（出力の大きさ）。表示・下地で使うときだけ作る
+	f.shape_half.clear();
+	f.bridge_half.clear();
 	f.map_half.clear();
-	if (!m.empty()) to_half(m, f.width, f.height, f.map_half, threads);
-	tm.add("確認表示", ms_since(t0));
+	if (full.need_view) {
+		t0 = Clock::now();
+		to_half(shape, f.width, f.height, f.shape_half, threads);
+		to_half(bridge, f.width, f.height, f.bridge_half, threads);
+		if (!m.empty()) to_half(m, f.width, f.height, f.map_half, threads);
+		tm.add("確認表示", ms_since(t0));
+	}
 	geom_task.get();
 }
 

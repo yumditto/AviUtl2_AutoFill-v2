@@ -45,7 +45,6 @@ FILTER_ITEM_SELECT::ITEM g_edge_kind_list[] = { { L"一方向", kEdgeDirection }
 FILTER_ITEM_SELECT::ITEM g_wall_list[] = { { L"なし", kWallNone }, { L"暗い線", kWallDark }, { L"明るい線", kWallBright }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_char_order_list[] = { { L"前から", kOrderForward },	 { L"後ろから", kOrderBackward }, { L"ランダム", kOrderRandom },
 												 { L"中央から", kOrderFromCenter }, { L"外側から", kOrderFromOutside }, { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_glow_blend_list[] = { { L"加算", kGlowAdd }, { L"スクリーン", kGlowScreen }, { L"通常", kGlowNormal }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }, { L"エッジ検出", kOutlineEdges }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_fill_mode_list[] = {
 	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { L"レイヤー", kFillLayer }, { nullptr, 0 } };
@@ -245,6 +244,7 @@ State* build() {
 	it.point[0].radius = b.track(L"点1::半径", 4.0, 0.0, 1000.0, 0.1);
 	it.point[0].delay = b.track(L"点1::遅延", 0.0, 0.0, 100.0, 0.01);
 	b.hide(L"進行度", L"進め方", Op::EQUAL, kDriveSpeed);
+	b.hide(L"速度", L"進め方", Op::EQUAL, kDriveProgress);	// 進行度のときは速度を隠す（実機の要望）
 	b.hide(L"点の数", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::X", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::Y", L"始点", Op::NOT_EQUAL, kSourcePoints);
@@ -443,23 +443,12 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
-	// 先端（S9）：ゆらぎと光
-	b.add<FILTER_ITEM_GROUP>(L"先端", false);
-	b.add<FILTER_ITEM_SEPARATOR>(L"ゆらぎ");
+	// 先端のゆらぎ（S9）
+	b.add<FILTER_ITEM_GROUP>(L"先端のゆらぎ", false);
 	it.wobble_amount = b.track(L"ゆらぎ::強さ", 0.0, 0.0, 200.0, 0.1);
 	it.wobble_size = b.track(L"ゆらぎ::大きさ", 30.0, 1.0, 2000.0, 0.1);
 	it.wobble_speed = b.track(L"ゆらぎ::速さ", 1.0, 0.0, 100.0, 0.01);
 	it.wobble_seed = b.track(L"ゆらぎ::シード", 0.0, 0.0, kSeedMax, 1.0);
-	b.add<FILTER_ITEM_SEPARATOR>(L"光");
-	it.glow = b.add<FILTER_ITEM_CHECK>(L"光::光らせる", false);
-	it.glow_fill = b.add<FILTER_ITEM_SELECT>(L"光::塗り", 1, g_count_list);
-	it.glow_color = b.add<FILTER_ITEM_COLOR>(L"光::色", 0, PIXEL_RGBA(255, 220, 150, 255));
-	it.glow_width = b.track(L"光::幅", 15.0, 0.0, 500.0, 0.1);
-	it.glow_strength = b.track(L"光::強さ", 100.0, 0.0, 1000.0, 0.1);
-	it.glow_spread = b.track(L"光::広がり", 10.0, 0.0, 500.0, 0.1);
-	it.glow_blend = b.add<FILTER_ITEM_SELECT>(L"光::合成", kGlowAdd, g_glow_blend_list);
-	for (LPCWSTR target : { L"光::塗り", L"光::色", L"光::幅", L"光::強さ", L"光::広がり", L"光::合成" })
-		b.hide(target, L"光::光らせる", Op::EQUAL, 0);
 
 	b.reset_button();
 

@@ -36,7 +36,6 @@
 #include "shaders/blur_ps.h"
 #include "shaders/composite_ps.h"
 #include "shaders/final_ps.h"
-#include "shaders/glow_ps.h"
 #include "shaders/render_ps.h"
 
 namespace af2::engine {
@@ -118,14 +117,9 @@ struct Settings {
 	double char_delay = 0.0;  // 文字ごとの遅延（秒）
 	int char_order = ui::kOrderForward;
 	uint32_t char_seed = 0;
-	// 先端（S9）
+	// 先端のゆらぎ（S9）
 	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
 	uint32_t wobble_seed = 0;
-	bool glow = false;
-	int glow_fill = 1;
-	PIXEL_RGBA glow_color{ 255, 220, 150, 255 };
-	double glow_width = 15.0, glow_strength = 1.0, glow_spread = 10.0;
-	int glow_blend = ui::kGlowAdd;
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -239,13 +233,6 @@ Settings read_settings() {
 	s.wobble_size = std::max(ui.wobble_size->value, 1.0);
 	s.wobble_speed = std::max(ui.wobble_speed->value, 0.0);
 	s.wobble_seed = static_cast<uint32_t>(std::lround(std::max(ui.wobble_seed->value, 0.0)));
-	s.glow = ui.glow->value;
-	s.glow_fill = std::clamp(ui.glow_fill->value, 1, ui::kMaxFills);
-	s.glow_color = ui.glow_color->value.get_color();
-	s.glow_width = std::max(ui.glow_width->value, 0.0);
-	s.glow_strength = std::max(ui.glow_strength->value / 100.0, 0.0);
-	s.glow_spread = std::max(ui.glow_spread->value, 0.0);
-	s.glow_blend = ui.glow_blend->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	s.resolution = ui.resolution->value;
@@ -272,8 +259,12 @@ int detect_frame_base(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR item, double 
 	const bool m0 = ok0 && same_value(v0, value_now);
 	const bool m1 = ok1 && same_value(v1, value_now);
 	int base = d->frame_base;
-	if (m0 && !m1) base = 0;
-	if (m1 && !m0) base = 1;
+	// 今の基準で合っているなら変えない（個別オブジェクトで時間がずれたパーツが、たまたま逆の基準で合っても切り替えない）
+	const bool current_ok = (base == 0 && m0) || (base == 1 && m1);
+	if (!current_ok) {
+		if (m0 && !m1) base = 0;
+		if (m1 && !m0) base = 1;
+	}
 	if (base != d->frame_base) {
 		d->frame_base = base;
 		log::info(L"[AutoFill2] %lsを読むフレーム番号：%ls（今のフレーム=%d、開始フレーム=%d、オブジェクト基準で%.3f、シーン基準で%.3f、今の値%.3f）",
@@ -362,8 +353,11 @@ const ProgressTimeline* progress_timeline(FILTER_PROC_VIDEO* v, EffectData* d, c
 	if (!e || !e->get_effect_track_value || !o->effect_handle) return nullptr;
 	const double fps = fps_of(v);
 	const int frames = std::max(o->frame_total, 1);
-	const int base = detect_frame_base(v, d, kProgressItem, s.progress);
-	if (base == -2) return nullptr;
+	int base = detect_frame_base(v, d, kProgressItem, s.progress);
+	// 今の値とどちらの基準でも合わないとき（個別オブジェクトのパーツの時間がずれている等）は、前に決まった基準を使う
+	if (base == -2) base = d->frame_base;
+	if (base < 0) base = 0;
+	const int offset = base == 1 ? o->frame_s : 0;
 
 	std::string key;
 	if (e->get_effect_item_value) {
@@ -378,12 +372,16 @@ const ProgressTimeline* progress_timeline(FILTER_PROC_VIDEO* v, EffectData* d, c
 	key += "|fps=" + std::to_string(fps) + "|frames=" + std::to_string(frames) + "|base=" + std::to_string(base) +
 		   "|start=" + std::to_string(o->frame_s);
 	auto& pc = d->progress;
-	// 今のフレームの値が表と合わないとき（スクリプトのイージングなどで設定文字列が変わらない場合の用心）も作り直す
-	const bool same_now = !pc.timeline.empty() && o->frame >= 0 && o->frame < static_cast<int>(pc.timeline.values().size()) &&
-						  same_value(pc.timeline.values()[static_cast<size_t>(o->frame)], s.progress);
-	if (key != pc.key || !same_now) {
+	// 設定の文字列が同じでも、トラックをこのフレームで読んだ値が表と違えば作り直す（スクリプトのイージングの用心）。
+	// 比べるのはトラックそのものの値（パーツごとの時間のずれが入った「今の値」とは比べない）
+	bool stale = key != pc.key || pc.timeline.empty();
+	if (!stale && o->frame >= 0 && o->frame < static_cast<int>(pc.timeline.values().size())) {
+		double now = 0.0;
+		if (e->get_effect_track_value(o->effect_handle, kProgressItem, offset + o->frame, &now))
+			stale = !same_value(pc.timeline.values()[static_cast<size_t>(o->frame)], now);
+	}
+	if (stale) {
 		pc.key = key;
-		const int offset = base == 1 ? o->frame_s : 0;
 		std::vector<double> values;
 		values.reserve(static_cast<size_t>(frames) + 1);
 		for (int f = 0; f <= frames; f++) {
@@ -612,6 +610,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	for (int k = 0; k < s.fill_count; k++)
 		if (s.fills[k].grow < 0.0) need_geom = true;
 	hf.add(need_geom);
+	// 確認表示用の画像は、表示するときだけ作る
+	const bool need_view = s.view == ui::kViewSpeedMap || s.view == ui::kViewBorders || s.composite == ui::kCompositeSpeedMap;
+	hf.add(need_view);
 	// 計算解像度（1/2・等倍・2倍）。T は出力の px に直すので、速度の意味は変わらない
 	const double calc_scale = s.resolution == ui::kResHalf ? 0.5 : s.resolution == ui::kResDouble ? 2.0 : 1.0;
 	hf.add(calc_scale);
@@ -721,17 +722,18 @@ bool render(FILTER_PROC_VIDEO* v) {
 		in.layer_value = std::move(layer_value);
 		in.extend_px = extend_px;
 		in.need_geom = need_geom;
+		in.need_view = need_view;
 		in.scale = calc_scale;
 
 		ArrivalOutput out;
 		try {
 			if (!reuse_field) {
 				c.field_valid = false;
-				compute_field(in, c.field, default_threads());
+				compute_field(in, c.field, threads_for_pixels(static_cast<long long>(w) * h));
 				c.field_key = field_key;
 				c.field_valid = true;
 			}
-			compute_from_field(in, c.field, out, default_threads());
+			compute_from_field(in, c.field, out, threads_for_pixels(static_cast<long long>(w) * h));
 		} catch (const std::exception&) {
 			// メモリ不足やスレッドを作れないとき。例外をAviUtl2に返さない
 			log::warn(L"[AutoFill2] 到達時間を計算できない（メモリ不足など）：%dx%d", w, h);
@@ -789,8 +791,18 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
 		// 「その秒の進行度」から作る（進行度のイージングが、塗り2〜5や文字ごとの遅延にもそのまま遅れて付く）
 		const double vmax = c.visible_t_max;
-		now_sec = (frame_now - delay_sec * fps_of(v)) / fps_of(v);
-		t_now = tl->t_at(now_sec, vmax);
+		// 今の時刻：個別オブジェクトのパーツなどで時間がずれていると、オブジェクトのフレームの値と「今の進行度」が合わない。
+		// そのときは表の中で今の進行度と同じ値になる、いちばん近い時刻を今とする（パーツごとに毎フレーム同じ答えになる）
+		double base_sec = frame_now / fps_of(v);
+		double matched = 0.0;
+		if (!s.reverse && tl->sec_matching(s.progress, base_sec, matched)) base_sec = matched;
+		now_sec = base_sec - delay_sec;
+		if (delay_sec <= 0.0 && !s.reverse) {
+			// 遅延がなければ、今の t は「今の進行度」そのもの（表の誤差を入れない）
+			t_now = s.progress >= 100.0 ? ProgressTimeline::kFull : std::clamp(s.progress, 0.0, 100.0) / 100.0 * vmax;
+		} else {
+			t_now = tl->t_at(now_sec, vmax);
+		}
 		t_of_progress = [tl, vmax](double sec) { return tl->t_at(sec, vmax); };
 		sec_of_t = [tl, vmax](double t) { return tl->sec_reaching(t, vmax); };
 	} else {
@@ -1059,54 +1071,6 @@ bool render(FILTER_PROC_VIDEO* v) {
 	if (fill_layer_made) {
 		v->release_image_resource(kFillLayer);
 		fill_layer_made = false;
-	}
-	// 先端の光（S9）：選んだ塗りの1本目の帯の先端から「幅」px を光らせ、広げて重ねる
-	if (ok && s.glow && !order.empty()) {
-		const auto& gf = s.fills[std::min(s.glow_fill, s.fill_count) - 1];
-		const auto bands = make_bands(now_sec, gf.start, gf.end, gf.repeat, gf.duration, t_of_sec);
-		struct GlowParams {
-			float t_front, t_scale, width, strength;
-			float color[4];
-			float wob_amp, wob_size, wob_time;
-			uint32_t wob_seed;
-			int antialias, unused[3];
-		} gp{};
-		static_assert(sizeof(GlowParams) == 64, "constant buffer size");
-		gp.t_front = bands.empty() ? -1e30f : bands[0].t_start;
-		gp.t_scale = c.packed.scale;
-		gp.width = static_cast<float>(s.glow_width);
-		gp.strength = static_cast<float>(s.glow_strength);
-		gp.color[0] = s.glow_color.r / 255.0f;
-		gp.color[1] = s.glow_color.g / 255.0f;
-		gp.color[2] = s.glow_color.b / 255.0f;
-		gp.color[3] = 1.0f;
-		gp.wob_amp = static_cast<float>(s.wobble_amount);
-		gp.wob_size = static_cast<float>(s.wobble_size);
-		gp.wob_time = static_cast<float>(now_sec * s.wobble_speed);
-		gp.wob_seed = s.wobble_seed;
-		gp.antialias = s.antialias ? 1 : 0;
-		LPCWSTR rg[] = { kSrc, kArrival };
-		ok = run(g_glow_ps, static_cast<int>(sizeof(g_glow_ps)), kLayer, rg, 2, &gp, static_cast<int>(sizeof(gp)), L"先端の光");
-		if (ok && s.glow_spread > 0.0) {
-			BlurParams bp{};
-			bp.sigma = static_cast<float>(s.glow_spread / 3.0);
-			bp.taps = std::clamp(static_cast<int>(std::ceil(s.glow_spread)), 1, 64);
-			bp.stride = static_cast<float>(s.glow_spread / bp.taps);
-			bp.keep_shape = 0;
-			LPCWSTR r0[] = { kLayer, kSrc };
-			bp.dir[0] = 1;
-			bp.dir[1] = 0;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 2, &bp, static_cast<int>(sizeof(bp)), L"光の広がり（横）");
-			LPCWSTR r1[] = { kTmp, kSrc };
-			bp.dir[0] = 0;
-			bp.dir[1] = 1;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 2, &bp, static_cast<int>(sizeof(bp)), L"光の広がり（縦）");
-		}
-		const int mode = s.glow_blend == ui::kGlowScreen ? ui::kBlendScreen : s.glow_blend == ui::kGlowNormal ? ui::kBlendNormal : ui::kBlendAdd;
-		CompositeParams cp{ mode, 1.0f, 0, 0 };
-		LPCWSTR r2[] = { kAcc[cur], kLayer };
-		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"光を重ねる");
-		cur = 1 - cur;
 	}
 	struct FinalParams {
 		int composite, has_fill, preview;

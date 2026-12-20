@@ -21,7 +21,6 @@ enum EdgeKind { kEdgeDirection = 0, kEdgeOutline = 1 };
 enum WallMode { kWallNone = 0, kWallDark = 1, kWallBright = 2 };
 // core/char_order.h の CharOrder と同じ番号
 enum CharOrderUi { kOrderForward = 0, kOrderBackward = 1, kOrderRandom = 2, kOrderFromCenter = 3, kOrderFromOutside = 4 };
-enum GlowBlend { kGlowAdd = 0, kGlowScreen = 1, kGlowNormal = 2 };
 enum Outline { kOutlineAlpha = 0, kOutlineEdges = 1 };
 enum FillMode { kFillOriginal = 0, kFillColor = 1, kFillGradient = 2, kFillLayer = 3 };
 enum GradientMapping { kMapTrail = 0, kMapAge = 1, kMapFit = 2 };
@@ -154,18 +153,11 @@ struct Items {
 	// 塗り1〜5
 	FillItems fill[kMaxFills];
 
-	// 先端（S9）
+	// 先端のゆらぎ（S9）
 	FILTER_ITEM_TRACK* wobble_amount;
 	FILTER_ITEM_TRACK* wobble_size;
 	FILTER_ITEM_TRACK* wobble_speed;
 	FILTER_ITEM_TRACK* wobble_seed;
-	FILTER_ITEM_CHECK* glow;
-	FILTER_ITEM_SELECT* glow_fill;
-	FILTER_ITEM_COLOR* glow_color;
-	FILTER_ITEM_TRACK* glow_width;
-	FILTER_ITEM_TRACK* glow_strength;
-	FILTER_ITEM_TRACK* glow_spread;
-	FILTER_ITEM_SELECT* glow_blend;
 
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;

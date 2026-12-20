@@ -5,6 +5,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -804,6 +805,39 @@ TEST(pipeline_edge_and_brightness) {
 	const float a0 = af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 0));
 	const float a63 = af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 63));
 	CHECK(a0 < 1.0f && a63 > a0 && a63 <= 100.5f);
+}
+
+// 個別オブジェクトのパーツの時間がずれていても、今の進行度に合う時刻を表から探す（ちらつきの直し）
+TEST(progress_timeline_sec_matching) {
+	af2::ProgressTimeline tl;
+	tl.build({ 0.0, 0.0, 10.0, 30.0, 60.0, 100.0, 100.0, 100.0 }, 1.0);
+	double s = -1.0;
+	CHECK(tl.sec_matching(20.0, 0.0, s) && std::abs(s - 2.5) < 1e-9);	   // 10 → 30 の真ん中
+	CHECK(tl.sec_matching(30.0, 7.0, s) && std::abs(s - 3.0) < 1e-9);	   // ちょうどフレームの値
+	CHECK(tl.sec_matching(100.0, 6.5, s) && std::abs(s - 6.5) < 1e-9);	   // 止まっている所の中ならそのまま
+	CHECK(tl.sec_matching(100.0, 2.0, s) && std::abs(s - 5.0) < 1e-9);	   // 止まっている所の端
+	CHECK(tl.sec_matching(0.0, 0.7, s) && std::abs(s - 0.7) < 1e-9);
+	CHECK(!tl.sec_matching(150.0, 0.0, s));
+	// 行って戻る動きでは、近い方
+	af2::ProgressTimeline up_down;
+	up_down.build({ 0.0, 50.0, 100.0, 50.0, 0.0 }, 1.0);
+	CHECK(up_down.sec_matching(50.0, 3.2, s) && std::abs(s - 3.0) < 1e-9);
+	CHECK(up_down.sec_matching(50.0, 0.4, s) && std::abs(s - 1.0) < 1e-9);
+}
+
+// 並列：スレッドの中の例外は、全部を待ってから呼んだ所へ投げ直す（プロセスが落ちない）
+TEST(parallel_for_rethrows) {
+	bool caught = false;
+	try {
+		af2::parallel_for(1000, 4, [](int b, int) {
+			if (b > 0) throw std::runtime_error("x");
+		});
+	} catch (const std::runtime_error&) {
+		caught = true;
+	}
+	CHECK(caught);
+	CHECK(af2::threads_for_pixels(110 * 193) == 1);	// 個別オブジェクトのパーツの大きさ
+	CHECK(af2::threads_for_pixels(3840LL * 2160) >= 1);
 }
 
 TEST(blend_modes) {
