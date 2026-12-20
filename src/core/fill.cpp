@@ -89,6 +89,8 @@ std::vector<Band> make_bands(double now_sec, double start_pct, double end_pct, i
 		const double s0 = start_pct / 100.0 * d + k * d;
 		Band b;
 		b.t_start = static_cast<float>(t_of_sec(now_sec - s0));
+		// まだ始まっていない帯（t が0以下）は空にする。始点の中は T = 0 なので、そのままだと点が出る
+		if (b.t_start <= 0.0f) b.t_start = -1e30f;
 		b.t_end = end_pct > 0.0 ? static_cast<float>(t_of_sec(now_sec - (end_pct / 100.0 * d + k * d))) : -1e30f;
 		bands.push_back(b);
 	}

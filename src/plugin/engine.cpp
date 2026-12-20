@@ -302,6 +302,56 @@ const SpeedTable& speed_table(FILTER_PROC_VIDEO* v, EffectData* d, const Setting
 	return d->speed.table;
 }
 
+// 進行度の時間表（進行度モード）。進行度をオブジェクトの各フレームで読んで持つ。
+// 設定文字列・区間・fps・長さ・基準が同じで、今のフレームの値も合っていれば作り直さない。
+// 読めないとき、または進行度が動かないとき（キーフレームなし）は nullptr（前の動き：t を「速度」で秒に直す）
+const ProgressTimeline* progress_timeline(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s) {
+	const auto* o = v->object;
+	EDIT_SECTION* e = v->edit;
+	if (!e || !e->get_effect_track_value || !o->effect_handle) return nullptr;
+	const double fps = fps_of(v);
+	const int frames = std::max(o->frame_total, 1);
+	const int base = detect_frame_base(v, d, kProgressItem, s.progress);
+	if (base == -2) return nullptr;
+
+	std::string key;
+	if (e->get_effect_item_value) {
+		LPCSTR str = e->get_effect_item_value(o->effect_handle, kProgressItem);
+		if (str) key = str;
+	}
+	if (e->get_object_section_num && o->handle) {
+		const int n = e->get_object_section_num(o->handle);
+		key += "|sections=" + std::to_string(n);
+		for (int i = 0; i < n && e->get_object_section_frame; i++) key += "," + std::to_string(e->get_object_section_frame(o->handle, i));
+	}
+	key += "|fps=" + std::to_string(fps) + "|frames=" + std::to_string(frames) + "|base=" + std::to_string(base) +
+		   "|start=" + std::to_string(o->frame_s);
+	auto& pc = d->progress;
+	// 今のフレームの値が表と合わないとき（スクリプトのイージングなどで設定文字列が変わらない場合の用心）も作り直す
+	const bool same_now = !pc.timeline.empty() && o->frame >= 0 && o->frame < static_cast<int>(pc.timeline.values().size()) &&
+						  same_value(pc.timeline.values()[static_cast<size_t>(o->frame)], s.progress);
+	if (key != pc.key || !same_now) {
+		pc.key = key;
+		const int offset = base == 1 ? o->frame_s : 0;
+		std::vector<double> values;
+		values.reserve(static_cast<size_t>(frames) + 1);
+		for (int f = 0; f <= frames; f++) {
+			double val = 0.0;
+			if (!e->get_effect_track_value(o->effect_handle, kProgressItem, offset + f, &val)) break;
+			values.push_back(val);
+		}
+		pc.from_track = values.size() >= 2;
+		pc.timeline.build(std::move(values), fps);
+		if (pc.from_track)
+			log::info(L"[AutoFill2] 進行度の表を作った：%d フレーム（%ls）", static_cast<int>(pc.timeline.values().size()),
+					  pc.timeline.animated() ? L"動きあり" : L"動きなし");
+		else
+			log::warn(L"[AutoFill2] 進行度をフレームごとに読めないので、塗り2〜5の開始などは前の動きで計算する");
+	}
+	if (!pc.from_track || !pc.timeline.animated()) return nullptr;
+	return &pc.timeline;
+}
+
 ArrivalCache& cache_slot(EffectData* d, CacheId id) {
 	auto& c = d->arrival[id];
 	c.last_used = ++d->use_counter;
@@ -624,10 +674,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 
 	// 3. 今の t
-	// 秒：速度モードはオブジェクトの先頭からの秒。進行度モードは「速度」欄の値で t を秒に直す（遅延と同じ。決定事項）
+	// 秒：速度モードと、進行度が動く進行度モードはオブジェクトの先頭からの秒。
+	// 進行度が動かない進行度モードは「速度」欄の値で t を秒に直す（前からの決定事項）
 	double t_now = 0.0, now_sec = 0.0;
 	const double progress_speed = s.speed > 1e-6 ? s.speed : 1.0;
 	std::function<double(double)> sec_of_t;
+	std::function<double(double)> t_of_progress;  // 進行度が動くときだけ：秒 → その秒の進行度の t
 	// 文字ごとの遅延：個別オブジェクトの番号 × 遅延 だけ時間を遅らせて t を読む（Tは変わらない）
 	const double delay_sec = v->object->num > 1 ? std::max(v->object->index, 0) * s.char_delay : 0.0;
 	if (s.drive == ui::kDriveSpeed) {
@@ -635,9 +687,17 @@ bool render(FILTER_PROC_VIDEO* v) {
 		t_now = table.t_at_frame(frame);
 		now_sec = frame / std::max(table.fps(), 1e-6);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
+	} else if (const ProgressTimeline* tl = progress_timeline(v, d, s)) {
+		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
+		// 「その秒の進行度」から作る（進行度のイージングが、塗り2〜5や文字ごとの遅延にもそのまま遅れて付く）
+		const double vmax = c.visible_t_max;
+		now_sec = (v->object->frame - delay_sec * fps_of(v)) / fps_of(v);
+		t_now = tl->t_at(now_sec, vmax);
+		t_of_progress = [tl, vmax](double sec) { return tl->t_at(sec, vmax); };
+		sec_of_t = [tl, vmax](double t) { return tl->sec_reaching(t, vmax); };
 	} else {
-		// 文字ごとの遅延：その文字は、進行度のトラックを遅延の分だけ前のフレームで読む（文字ごとに同じ動きを遅れて行う）。
-		// 読めないときは、今の進行度の t から遅延の分を引く（前の動き）
+		// 進行度が動かないとき（キーフレームなし）や読めないとき：t を「速度」欄の値で秒に直す（前の動き）
+		// 文字ごとの遅延：遅延の分だけ前のフレームで進行度を読む。読めなければ今の t から遅延の分を引く
 		double progress = s.progress, shift_t = 0.0;
 		if (delay_sec > 0.0) {
 			double p = 0.0;
@@ -656,7 +716,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 	// 帯を作るときの「秒 → t」。今の秒ちょうどは今の t（進行度100%で全部埋めるため）
 	auto t_of_sec = [&](double sec) {
 		if (sec >= now_sec - 1e-9) return t_now;
-		return s.drive == ui::kDriveSpeed ? table.t_at_sec(sec) : sec * progress_speed;
+		if (s.drive == ui::kDriveSpeed) return table.t_at_sec(sec);
+		return t_of_progress ? t_of_progress(sec) : sec * progress_speed;
 	};
 
 	// 塗られた秒の表と、塗り1〜5のグラデーション（毎フレーム作る。小さいので軽い）

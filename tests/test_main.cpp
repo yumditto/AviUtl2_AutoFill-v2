@@ -20,6 +20,7 @@
 #include "core/noise.h"
 #include "core/parallel.h"
 #include "core/pipeline.h"
+#include "core/progress_timeline.h"
 #include "core/resample.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
@@ -623,6 +624,48 @@ TEST(bands_start_end_repeat) {
 	CHECK(af2::band_cover(285.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);  // 1本目（270〜300）
 	CHECK(af2::band_cover(185.0f, 1.0f, 0.0f, b, false, 0.0f) == 1.0f);  // 2本目（170〜200）
 	CHECK(af2::band_cover(150.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);  // 帯の間
+}
+
+// 進行度の時間表：イージングした進行度を、遅れた塗りや文字ごとの遅延にもそのまま使う
+TEST(progress_timeline_follows_easing) {
+	// 30fps・3秒。0〜2秒でイーズイン（p = 100 × (秒/2)^2）、その後100%のまま
+	std::vector<double> p;
+	for (int f = 0; f <= 90; f++) {
+		const double sec = f / 30.0;
+		p.push_back(sec < 2.0 ? 100.0 * (sec / 2.0) * (sec / 2.0) : 100.0);
+	}
+	af2::ProgressTimeline tl;
+	tl.build(p, 30.0);
+	CHECK(tl.animated());
+	CHECK(std::abs(tl.progress_at(1.0) - 25.0) < 1e-9);
+	CHECK(tl.progress_at(-0.5) == 0.0);	// 始まる前は0
+	CHECK(tl.progress_at(10.0) == 100.0);  // 最後より後は最後の値
+	// t：100%未満は割合、100%以上は全部埋める
+	CHECK(std::abs(tl.t_at(1.0, 400.0) - 100.0) < 1e-9);
+	CHECK(tl.t_at(2.5, 400.0) == af2::ProgressTimeline::kFull);
+	// 逆：t = 100（25%）に届いたのは1秒
+	CHECK(std::abs(tl.sec_reaching(100.0, 400.0) - 1.0) < 1e-3);
+	CHECK(tl.sec_reaching(0.0, 400.0) == 0.0);
+	// 塗り2（0.5秒遅れ）：今が2.5秒なら、2.0秒の進行度 = 100% → 最後まで届く
+	auto t_of = [&](double sec) { return tl.t_at(sec, 400.0); };
+	auto b = af2::make_bands(2.5, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(b[0].t_start == static_cast<float>(af2::ProgressTimeline::kFull));
+	// 今が1.5秒なら、1.0秒の進行度（25%）＝同じイージングで遅れる
+	b = af2::make_bands(1.5, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(std::abs(b[0].t_start - 100.0f) < 1e-3f);
+	// まだ始まっていない帯は空（始点に点が出ない）
+	b = af2::make_bands(0.3, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(b[0].t_start < -1e29f);
+	CHECK(af2::band_cover(0.0f, 1.0f, 0.0f, b, true, 0.0f) == 0.0f);
+	// 動かない進行度は animated() = false（前の動きに戻す）
+	af2::ProgressTimeline flat;
+	flat.build(std::vector<double>(10, 50.0), 30.0);
+	CHECK(!flat.animated());
+	// 戻る動き（オーバーシュート）でも逆引きは初めて届いた秒
+	af2::ProgressTimeline over;
+	over.build({ 0.0, 60.0, 40.0, 80.0 }, 1.0);
+	CHECK(std::abs(over.sec_reaching(50.0 * 4.0, 400.0) - 50.0 / 60.0) < 1e-9);	// 50% は 0〜1秒の間（0 → 60）
+	CHECK(std::abs(over.sec_reaching(70.0 * 4.0, 400.0) - 2.5) < 1e-9);	   // 70% は 2〜3秒の間（60 → 80）
 }
 
 TEST(blend_modes) {

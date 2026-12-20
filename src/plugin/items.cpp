@@ -262,7 +262,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// ノイズ始点
-	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", true);
+	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", false);
 	b.hide(L"ノイズ始点", L"始点", Op::NOT_EQUAL, kSourceNoise);
 	it.noise_duration = b.track(L"ノイズ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
 	it.noise_complexity = b.track(L"ノイズ始点::複雑さ", 4.0, 1.0, 10.0, 1.0);
@@ -276,7 +276,7 @@ State* build() {
 
 	//------------------------------------------------------------------
 	// レイヤー始点
-	b.add<FILTER_ITEM_GROUP>(L"レイヤー始点", true);
+	b.add<FILTER_ITEM_GROUP>(L"レイヤー始点", false);
 	b.hide(L"レイヤー始点", L"始点", Op::NOT_EQUAL, kSourceLayer);
 	it.source_layer = b.track(L"レイヤー始点::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
 	it.source_channel = b.add<FILTER_ITEM_SELECT>(L"レイヤー始点::チャンネル", kChannelAlpha, g_source_channel_list);

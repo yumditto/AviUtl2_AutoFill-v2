@@ -13,6 +13,7 @@
 
 #include "core/half.h"
 #include "core/pipeline.h"
+#include "core/progress_timeline.h"
 #include "core/speed_table.h"
 
 namespace af2 {
@@ -48,6 +49,13 @@ struct SpeedCache {
 	bool from_track = false;  // false なら一定の速度で作った代わりの表
 };
 
+// 進行度の時間表のキャッシュ（進行度モード）
+struct ProgressCache {
+	std::string key;
+	ProgressTimeline timeline;
+	bool from_track = false;  // false なら読めなかった（前の動きに戻す）
+};
+
 struct EffectData {
 	int64_t effect_id = 0;
 	std::mutex mutex;
@@ -57,6 +65,7 @@ struct EffectData {
 	std::map<CacheId, ArrivalCache> arrival;
 	size_t cache_bytes = 0;  // このエフェクトのキャッシュの合計
 	SpeedCache speed;
+	ProgressCache progress;
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
