@@ -18,6 +18,10 @@
 #include "core/half.h"
 #include "core/margin.h"
 #include "core/noise.h"
+#include "core/parallel.h"
+#include "core/pipeline.h"
+#include "core/progress_timeline.h"
+#include "core/resample.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
 #include "core/speed_table.h"
@@ -622,6 +626,48 @@ TEST(bands_start_end_repeat) {
 	CHECK(af2::band_cover(150.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);  // 帯の間
 }
 
+// 進行度の時間表：イージングした進行度を、遅れた塗りや文字ごとの遅延にもそのまま使う
+TEST(progress_timeline_follows_easing) {
+	// 30fps・3秒。0〜2秒でイーズイン（p = 100 × (秒/2)^2）、その後100%のまま
+	std::vector<double> p;
+	for (int f = 0; f <= 90; f++) {
+		const double sec = f / 30.0;
+		p.push_back(sec < 2.0 ? 100.0 * (sec / 2.0) * (sec / 2.0) : 100.0);
+	}
+	af2::ProgressTimeline tl;
+	tl.build(p, 30.0);
+	CHECK(tl.animated());
+	CHECK(std::abs(tl.progress_at(1.0) - 25.0) < 1e-9);
+	CHECK(tl.progress_at(-0.5) == 0.0);	// 始まる前は0
+	CHECK(tl.progress_at(10.0) == 100.0);  // 最後より後は最後の値
+	// t：100%未満は割合、100%以上は全部埋める
+	CHECK(std::abs(tl.t_at(1.0, 400.0) - 100.0) < 1e-9);
+	CHECK(tl.t_at(2.5, 400.0) == af2::ProgressTimeline::kFull);
+	// 逆：t = 100（25%）に届いたのは1秒
+	CHECK(std::abs(tl.sec_reaching(100.0, 400.0) - 1.0) < 1e-3);
+	CHECK(tl.sec_reaching(0.0, 400.0) == 0.0);
+	// 塗り2（0.5秒遅れ）：今が2.5秒なら、2.0秒の進行度 = 100% → 最後まで届く
+	auto t_of = [&](double sec) { return tl.t_at(sec, 400.0); };
+	auto b = af2::make_bands(2.5, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(b[0].t_start == static_cast<float>(af2::ProgressTimeline::kFull));
+	// 今が1.5秒なら、1.0秒の進行度（25%）＝同じイージングで遅れる
+	b = af2::make_bands(1.5, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(std::abs(b[0].t_start - 100.0f) < 1e-3f);
+	// まだ始まっていない帯は空（始点に点が出ない）
+	b = af2::make_bands(0.3, 50.0, 0.0, 1, 1.0, t_of);
+	CHECK(b[0].t_start < -1e29f);
+	CHECK(af2::band_cover(0.0f, 1.0f, 0.0f, b, true, 0.0f) == 0.0f);
+	// 動かない進行度は animated() = false（前の動きに戻す）
+	af2::ProgressTimeline flat;
+	flat.build(std::vector<double>(10, 50.0), 30.0);
+	CHECK(!flat.animated());
+	// 戻る動き（オーバーシュート）でも逆引きは初めて届いた秒
+	af2::ProgressTimeline over;
+	over.build({ 0.0, 60.0, 40.0, 80.0 }, 1.0);
+	CHECK(std::abs(over.sec_reaching(50.0 * 4.0, 400.0) - 50.0 / 60.0) < 1e-9);	// 50% は 0〜1秒の間（0 → 60）
+	CHECK(std::abs(over.sec_reaching(70.0 * 4.0, 400.0) - 2.5) < 1e-9);	   // 70% は 2〜3秒の間（60 → 80）
+}
+
 TEST(blend_modes) {
 	using af2::Blend;
 	const af2::Rgba red{ 1, 0, 0, 1 }, half_blue{ 0, 0, 0.5f, 0.5f }, gray{ 0.5f, 0.5f, 0.5f, 1 }, none{ 0, 0, 0, 0 };
@@ -659,6 +705,158 @@ TEST(shape_geometry_signed_distance) {
 	af2::ImageF e(5, 5, 0.0f);
 	af2::shape_geometry(e, d, dx, dy);
 	CHECK(d.at(2, 2) == af2::kNoShape);
+}
+
+// S8：FMM を速くしても、平らな速さの円の T は距離と合う（2次精度）
+TEST(fmm_fast_heap_matches_distance) {
+	const int n = 201;
+	af2::ImageF speed(n, n, 1.0f), t;
+	af2::fast_marching(speed, { af2::Source{ 100.5, 100.5, 0.0, 0.0 } }, t);
+	double worst = 0.0;
+	for (int y = 0; y < n; y += 5)
+		for (int x = 0; x < n; x += 5) {
+			const double d = std::hypot(x - 100.0, y - 100.0);
+			if (d < 20.0) continue;	// 点の近くは斜めの誤差が大きい（前の版と同じ）
+			worst = std::max(worst, std::abs(t.at(x, y) - d) / d);
+		}
+	CHECK(worst < 0.02);
+	// 同じ入力なら毎回同じ（候補の並び方で変わらない）
+	af2::ImageF t2;
+	af2::fast_marching(speed, { af2::Source{ 100.5, 100.5, 0.0, 0.0 } }, t2);
+	CHECK(t.pixels == t2.pixels);
+}
+
+// S8：確定した所から広げる。確定した所は変わらず、速さ0の所には届かない
+TEST(fmm_from_known_region) {
+	af2::ImageF speed(40, 20, 1.0f), known(40, 20, af2::kNever), out;
+	for (int y = 0; y < 20; y++) known.at(5, y) = 10.0f;	// 縦の線（T=10）
+	for (int y = 0; y < 20; y++) speed.at(30, y) = 0.0f;	 // 壁
+	af2::fast_marching_from(speed, known, out);
+	CHECK(out.at(5, 7) == 10.0f);
+	CHECK(std::abs(out.at(15, 7) - 20.0f) < 0.05f);
+	CHECK(std::abs(out.at(0, 7) - 15.0f) < 0.05f);
+	CHECK(out.at(30, 7) == af2::kNever && out.at(35, 7) == af2::kNever);
+}
+
+// S8：形の外へ延ばすのは、形から limit px までの所だけ
+TEST(extend_outside_limited) {
+	af2::ImageF a(60, 20, 0.0f), t(60, 20, af2::kNever);
+	for (int y = 0; y < 20; y++)
+		for (int x = 0; x < 10; x++) {
+			a.at(x, y) = 1.0f;
+			t.at(x, y) = static_cast<float>(x);
+		}
+	af2::ImageF d, ext;
+	af2::Image<int16_t> dx, dy;
+	af2::shape_geometry(a, d, dx, dy);
+	af2::extend_outside(a, t, ext, &d, 8.0f);
+	CHECK(ext.at(3, 5) == 3.0f);
+	CHECK(std::abs(ext.at(14, 5) - 14.0f) < 0.1f);	// 形の端（x=9, T=9）から5px
+	CHECK(ext.at(30, 5) == af2::kNever);
+	af2::ImageF full;
+	af2::extend_outside(a, t, full);
+	CHECK(std::abs(full.at(30, 5) - 30.0f) < 0.2f);
+}
+
+// S8：並列にしても、まとめた前処理の結果は1本のときと同じ
+TEST(pipeline_parallel_same_result) {
+	const int w = 160, h = 90;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	af2::draw_segments({ { 20, 20, 60, 30 }, { 80, 25, 85, 70 }, { 110, 60, 140, 40 } }, 8.0, in.alpha);
+	in.luma = in.alpha;
+	in.border = 1.0;
+	in.bridge_auto = true;
+	in.bridge_thickness = 3.0;
+	in.map_flow = true;
+	in.map_border = true;
+	in.map_influence = 100.0;
+	in.points.push_back(af2::Source{ 40, 25, 0.0, 0.0 });
+	in.extend_px = 16.0;
+	af2::ArrivalField f1, f4;
+	af2::ArrivalOutput one, many;
+	af2::compute_arrival(in, f1, one, 1);
+	af2::compute_arrival(in, f4, many, 4);
+	CHECK(one.packed.data == many.packed.data);
+	CHECK(one.geom_half == many.geom_half);
+	CHECK(f1.map_half == f4.map_half);
+	CHECK(f1.shape_half == f4.shape_half && f1.bridge_half == f4.bridge_half);
+	CHECK(one.visible_t_max == many.visible_t_max && one.visible_t_min == many.visible_t_min);
+	CHECK(f1.bridges.components == 3 && f1.bridges.bridges == 2);
+	CHECK(af2::arrival_bytes(one) == static_cast<size_t>(w) * h * (4 + 4) * 2);
+	CHECK(af2::field_bytes(f1) == static_cast<size_t>(w) * h * (3 * 4 + 5 * 2));
+	// 点だけ動かしたときは、途中の結果を使い回しても全部作り直したときと同じ
+	in.points[0] = af2::Source{ 120, 50, 0.0, 0.0 };
+	af2::ArrivalField fresh;
+	af2::ArrivalOutput full, reuse;
+	af2::compute_arrival(in, fresh, full, 4);
+	af2::compute_from_field(in, f1, reuse, 4);
+	CHECK(full.packed.data == reuse.packed.data && full.geom_half == reuse.geom_half);
+	CHECK(full.packed.data != one.packed.data);
+	// 拡大縮小を使わないときは形の距離を作らない
+	in.need_geom = false;
+	in.extend_px = 0.0;
+	af2::ArrivalField lean_f;
+	af2::ArrivalOutput lean;
+	af2::compute_arrival(in, lean_f, lean, 4);
+	CHECK(lean.geom_half.empty() && !lean_f.has_geom && lean_f.sd.empty());
+	CHECK(lean.packed.data == full.packed.data);
+}
+
+// S8：行を分けて動かしても、全部の行を1回ずつ通る
+TEST(parallel_for_covers_all) {
+	for (int n : { 0, 1, 63, 64, 1000 }) {
+		std::vector<int> hit(static_cast<size_t>(n), 0);
+		af2::parallel_for(n, 4, [&](int b, int e) {
+			for (int i = b; i < e; i++) hit[static_cast<size_t>(i)]++;
+		});
+		CHECK(std::all_of(hit.begin(), hit.end(), [](int v) { return v == 1; }));
+	}
+}
+
+// S8：計算解像度の拡大縮小
+TEST(resample_image_and_arrival) {
+	af2::ImageF a(4, 2, 0.0f);
+	for (int y = 0; y < 2; y++)
+		for (int x = 0; x < 2; x++) a.at(x, y) = 1.0f;
+	af2::ImageF half = af2::resize_image(a, 2, 1);	// 面積の平均
+	CHECK(half.width == 2 && half.height == 1 && std::abs(half.at(0, 0) - 1.0f) < 1e-6f && std::abs(half.at(1, 0)) < 1e-6f);
+	af2::ImageF big = af2::resize_image(half, 4, 2);  // 直線補間
+	CHECK(std::abs(big.at(0, 0) - 1.0f) < 1e-6f && std::abs(big.at(1, 0) - 0.75f) < 1e-6f && std::abs(big.at(3, 1)) < 1e-6f);
+	af2::ImageF t(2, 1, af2::kNever);
+	t.at(0, 0) = 10.0f;
+	af2::ImageF t2 = af2::resize_arrival(t, 4, 1, 2.0f);  // 届かない所は混ぜない。値は2倍
+	CHECK(t2.at(0, 0) == 20.0f && t2.at(1, 0) == 20.0f && t2.at(2, 0) == 20.0f && t2.at(3, 0) == af2::kNever);
+	CHECK(af2::scaled_size(5, 0.5) == 3 && af2::scaled_size(1, 0.5) == 1 && af2::scaled_size(7, 2.0) == 14);
+}
+
+// S8：計算解像度 1/2・2倍でも、T は出力の px でほぼ同じ
+TEST(pipeline_scale_keeps_units) {
+	const int w = 200, h = 120;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	af2::draw_segments({ { 20, 60, 180, 60 } }, 30.0, in.alpha);
+	in.border = 1.0;
+	in.points.push_back(af2::Source{ 25.0, 60.0, 0.0, 5.0 });
+	in.need_geom = false;
+	af2::ArrivalField f1;
+	af2::ArrivalOutput o1;
+	af2::compute_arrival(in, f1, o1, 2);
+	for (double sc : { 0.5, 2.0 }) {
+		in.scale = sc;
+		af2::ArrivalField f;
+		af2::ArrivalOutput o;
+		af2::compute_arrival(in, f, o, 2);
+		CHECK(f.scale == sc && f.speed.width == af2::scaled_size(w, sc));
+		CHECK(o.packed.data.size() == o1.packed.data.size() && f.shape_half.size() == static_cast<size_t>(w) * h);
+		// 線の右端近く（始点から約150px、遅延の t0 = 5）
+		const size_t i = static_cast<size_t>(60) * w + 175;
+		const float ta = af2::unpack_arrival_t(o1.packed, i), tb = af2::unpack_arrival_t(o.packed, i);
+		CHECK(std::abs(ta - 155.0f) < 3.0f);
+		CHECK(std::abs(tb - ta) < 3.0f);
+		// 縁の薄いピクセル（F が小さい）の T は解像度で少し変わる。4%まで
+		CHECK(std::abs(o.visible_t_max - o1.visible_t_max) < 0.04f * o1.visible_t_max);
+	}
 }
 
 int main() {

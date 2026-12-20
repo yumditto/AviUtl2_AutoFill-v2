@@ -51,28 +51,28 @@ void region_max(const Image<uint8_t>& mask, const ImageF& d, ImageF& out) {
 
 } // namespace
 
-void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out) {
+void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out, int threads) {
 	Image<uint8_t> inside(alpha.width, alpha.height);
 	for (size_t i = 0; i < alpha.pixels.size(); i++) inside.pixels[i] = alpha.pixels[i] >= 0.5f;
 	ImageF d;
-	distance_to_outside(inside, d);
+	distance_to_outside(inside, d, threads);
 	out = ImageF(alpha.width, alpha.height);
 	const float e = static_cast<float>(std::max(p.erode, 0.0));
 	for (size_t i = 0; i < d.pixels.size(); i++) out.pixels[i] = d.pixels[i] > e ? 1.0f : 0.0f;
-	blur(out, std::max(p.blur, 0.0));
+	blur(out, std::max(p.blur, 0.0), threads);
 }
 
-void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out) {
+void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads) {
 	const int w = alpha.width, h = alpha.height;
 	ImageF d;
 	Image<uint8_t> region(w, h, 1);
 	if (p.outline == Outline::Alpha) {
 		for (size_t i = 0; i < alpha.pixels.size(); i++) region.pixels[i] = alpha.pixels[i] >= static_cast<float>(p.threshold);
-		distance_to_outside(region, d);
+		distance_to_outside(region, d, threads);
 	} else {
 		// なめらかにした輝度の、勾配の大きい所を輪郭にする
 		ImageF l = luma;
-		blur(l, std::max(p.smoothness, 0.0));
+		blur(l, std::max(p.smoothness, 0.0), threads);
 		Image<uint8_t> edges(w, h, 0);
 		for (int y = 1; y + 1 < h; y++) {
 			for (int x = 1; x + 1 < w; x++) {
@@ -81,7 +81,7 @@ void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, Imag
 				edges.at(x, y) = std::sqrt(gx * gx + gy * gy) * 0.5f >= static_cast<float>(p.threshold) * 0.25f;
 			}
 		}
-		distance_to_marked(edges, d);
+		distance_to_marked(edges, d, threads);
 		for (size_t i = 0; i < alpha.pixels.size(); i++) region.pixels[i] = alpha.pixels[i] > 0.0f;
 	}
 	ImageF thick;

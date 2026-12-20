@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <deque>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -66,11 +67,41 @@ public:
 	T* add(Args&&... args) {
 		auto* p = new T(std::forward<Args>(args)...);
 		list_.push_back(p);
+		record(p);
 		return p;
 	}
 
+	// グループの最後に「初期値に戻す」ボタンを置く（今のグループの項目を作ったときの値に戻す）
+	void reset_button() {
+		if (resets_.empty() || static_cast<int>(resets_.size()) > kMaxResetGroups) return;
+		const int index = static_cast<int>(resets_.size()) - 1;
+		LPCWSTR n = name(std::wstring(resets_.back().name) + L"::初期値に戻す");
+		list_.push_back(new FILTER_ITEM_BUTTON(n, buttons::reset_callback(index)));
+	}
+	const std::deque<ResetGroup>& resets() const { return resets_; }
+
 	FILTER_ITEM_TRACK* track(LPCWSTR n, double value, double s, double e, double step, LPCWSTR zero_display = nullptr) {
 		return add<FILTER_ITEM_TRACK>(n, value, s, e, step, zero_display);
+	}
+
+	template <typename T>
+	void record(T* p) {
+		if constexpr (std::is_same_v<T, FILTER_ITEM_GROUP>) {
+			resets_.push_back(ResetGroup{ p->name, {} });
+			return;
+		}
+		if (resets_.empty()) return;
+		auto& items = resets_.back().items;
+		if constexpr (std::is_same_v<T, FILTER_ITEM_TRACK>) items.push_back(ResetItem{ ResetItem::kTrack, p, p->value });
+		else if constexpr (std::is_same_v<T, FILTER_ITEM_SELECT>) items.push_back(ResetItem{ ResetItem::kSelect, p, static_cast<double>(p->value) });
+		else if constexpr (std::is_same_v<T, FILTER_ITEM_CHECK>) items.push_back(ResetItem{ ResetItem::kCheck, p, p->value ? 1.0 : 0.0 });
+		else if constexpr (std::is_same_v<T, FILTER_ITEM_COLOR>) {
+			ResetItem r{ ResetItem::kColor, p };
+			r.color = (static_cast<uint32_t>(p->value.r) << 16) | (static_cast<uint32_t>(p->value.g) << 8) | p->value.b;
+			r.alpha = p->value.a;
+			items.push_back(r);
+		} else if constexpr (std::is_same_v<T, FILTER_ITEM_COLOR_LIST<kGradientColors>>) items.push_back(ResetItem{ ResetItem::kColorList, p });
+		else if constexpr (std::is_same_v<T, FILTER_ITEM_DATA<BridgeLines>>) items.push_back(ResetItem{ ResetItem::kData, p });
 	}
 
 	// X・Y のトラック。FILTER_ITEM_TRACK_GROUP はSDKの例どおりでも起動時に落ちたので、普通のトラックとして並べる（未確認事項3）
@@ -79,11 +110,30 @@ public:
 		auto* ty = new FILTER_ITEM_TRACK(y_name, y, -kPosRange, kPosRange, 0.1);
 		list_.push_back(tx);
 		list_.push_back(ty);
+		record(tx);
+		record(ty);
 		*out_x = tx;
 		*out_y = ty;
 	}
 
 	void hide(LPCWSTR target, LPCWSTR condition, Op op, int value) { rules_.push_back({ target, condition, op, value }); }
+
+	// 区切り sep と、その後ろ（次の区切りかグループの前まで）の項目をまとめて隠す
+	void hide_after(LPCWSTR sep, LPCWSTR condition, Op op, int value) {
+		bool inside = false;
+		for (void* p : list_) {
+			const auto* h = static_cast<const Head*>(p);
+			const std::wstring type = h->type;
+			if (type == L"separator" || type == L"group") {
+				if (inside) break;
+				inside = type == L"separator" && h->name == sep;
+				if (inside) hide(sep, condition, op, value);
+				continue;
+			}
+			if (!inside || type == L"button" || type == L"hiderule" || type == L"data" || !h->name) continue;
+			hide(h->name, condition, op, value);
+		}
+	}
 
 	void** finish() {
 		// グループを隠すルールは、グループの中の項目それぞれに付け直す。
@@ -97,7 +147,7 @@ public:
 				continue;
 			}
 			for (LPCWSTR m : members.names) rules.push_back({ m, r.condition, r.op, r.value });
-			if (members.names.empty() || members.has_button) rules.push_back(r);
+			if (members.names.empty()) rules.push_back(r);
 		}
 		// 非表示ルールは最後にまとめて並べる
 		for (auto& r : rules) add<FILTER_ITEM_HIDE_RULE>(r.target, r.condition, r.op, r.value);
@@ -152,6 +202,7 @@ private:
 	std::deque<std::wstring> names_;
 	std::vector<void*> list_;
 	std::vector<Rule> rules_;
+	std::deque<ResetGroup> resets_;
 };
 
 struct State {
@@ -173,25 +224,19 @@ State* build() {
 	it.progress = b.track(L"進行度", 0.0, 0.0, 100.0, 0.01);
 	it.source = b.add<FILTER_ITEM_SELECT>(L"始点", kSourcePoints, g_source_list);
 	it.point_count = b.add<FILTER_ITEM_SELECT>(L"点の数", 1, g_count_list);
+	b.add<FILTER_ITEM_SEPARATOR>(L"点1");
 	b.xy(L"点1::X", L"点1::Y", 0.0, 0.0, &it.point[0].x, &it.point[0].y);
 	it.point[0].radius = b.track(L"点1::半径", 4.0, 0.0, 1000.0, 0.1);
 	it.point[0].delay = b.track(L"点1::遅延", 0.0, 0.0, 100.0, 0.01);
-	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
-	it.fill_count = b.add<FILTER_ITEM_SELECT>(L"塗りの数", 1, g_count_list);
-	it.view = b.add<FILTER_ITEM_SELECT>(L"表示", kViewResult, g_view_list);
-
 	b.hide(L"進行度", L"進め方", Op::EQUAL, kDriveSpeed);
 	b.hide(L"点の数", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::X", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::Y", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::半径", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::遅延", L"始点", Op::NOT_EQUAL, kSourcePoints);
-
-	//------------------------------------------------------------------
-	// 点2〜5
-	b.add<FILTER_ITEM_GROUP>(L"点2〜5", true);
-	b.hide(L"点2〜5", L"始点", Op::NOT_EQUAL, kSourcePoints);
-	// 点の数による非表示は、中の項目それぞれに付ける（下のループ）
+	b.hide(L"点1", L"始点", Op::NOT_EQUAL, kSourcePoints);
+	b.hide(L"点1", L"点の数", Op::LESS, 2);
+	// 点2〜5：点の数を増やすと、区切り「点k」とその項目が出る
 	const double default_xy[kMaxPoints][2] = { { 0, 0 }, { -100, 0 }, { 100, 0 }, { 0, -100 }, { 0, 100 } };
 	for (int k = 2; k <= kMaxPoints; k++) {
 		auto& p = it.point[k - 1];
@@ -205,12 +250,19 @@ State* build() {
 		LPCWSTR delay = b.name(prefix + L"::遅延");
 		p.radius = b.track(radius, 4.0, 0.0, 1000.0, 0.1);
 		p.delay = b.track(delay, 0.0, 0.0, 100.0, 0.01);
-		for (LPCWSTR target : { sep, px, py, radius, delay }) b.hide(target, L"点の数", Op::LESS, k);
+		for (LPCWSTR target : { sep, px, py, radius, delay }) {
+			b.hide(target, L"点の数", Op::LESS, k);
+			b.hide(target, L"始点", Op::NOT_EQUAL, kSourcePoints);
+		}
 	}
+	b.add<FILTER_ITEM_SEPARATOR>(L"共通");
+	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
+	it.view = b.add<FILTER_ITEM_SELECT>(L"表示", kViewResult, g_view_list);
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// ノイズ始点
-	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", true);
+	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", false);
 	b.hide(L"ノイズ始点", L"始点", Op::NOT_EQUAL, kSourceNoise);
 	it.noise_duration = b.track(L"ノイズ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
 	it.noise_complexity = b.track(L"ノイズ始点::複雑さ", 4.0, 1.0, 10.0, 1.0);
@@ -220,12 +272,16 @@ State* build() {
 	it.noise_contrast = b.track(L"ノイズ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
 	it.noise_seed = b.track(L"ノイズ始点::シード", 0.0, 0.0, kSeedMax, 1.0);
 
+	b.reset_button();
+
 	//------------------------------------------------------------------
 	// レイヤー始点
-	b.add<FILTER_ITEM_GROUP>(L"レイヤー始点", true);
+	b.add<FILTER_ITEM_GROUP>(L"レイヤー始点", false);
 	b.hide(L"レイヤー始点", L"始点", Op::NOT_EQUAL, kSourceLayer);
 	it.source_layer = b.track(L"レイヤー始点::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
 	it.source_channel = b.add<FILTER_ITEM_SELECT>(L"レイヤー始点::チャンネル", kChannelAlpha, g_source_channel_list);
+
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// 速度マップ
@@ -234,12 +290,14 @@ State* build() {
 	it.map_border = b.add<FILTER_ITEM_CHECK>(L"境界で減速", false);
 	it.map_border_blur = b.track(L"境界で減速::ぼかし", 10.0, 0.0, 500.0, 0.1);
 	it.map_border_erode = b.track(L"境界で減速::侵食", 2.0, 0.0, 500.0, 0.1);
-	it.map_flow = b.add<FILTER_ITEM_CHECK>(L"形に沿う流れ", true);
+	it.map_flow = b.add<FILTER_ITEM_CHECK>(L"形に沿う流れ", false);	// 初期はオフ（先端が円く広がる。実機の要望）
 	it.map_turbulence = b.add<FILTER_ITEM_CHECK>(L"乱流ノイズ", false);
 	it.map_layer = b.track(L"速度マップ::レイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
 	it.map_channel = b.add<FILTER_ITEM_SELECT>(L"速度マップ::チャンネル", kChannelLuma, g_map_channel_list);
 	b.hide(L"境界で減速::ぼかし", L"境界で減速", Op::EQUAL, 0);
 	b.hide(L"境界で減速::侵食", L"境界で減速", Op::EQUAL, 0);
+
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// 形に沿う流れ
@@ -255,6 +313,8 @@ State* build() {
 	it.flow_invert = b.add<FILTER_ITEM_CHECK>(L"流れ::反転", false);
 	b.hide(L"流れ::なめらかさ", L"流れ::輪郭", Op::EQUAL, kOutlineAlpha);
 
+	b.reset_button();
+
 	//------------------------------------------------------------------
 	// 乱流ノイズ
 	b.add<FILTER_ITEM_GROUP>(L"乱流::乱流ノイズ", false);
@@ -265,6 +325,8 @@ State* build() {
 	it.turb_brightness = b.track(L"乱流::明るさ", 0.0, -100.0, 100.0, 0.1);
 	it.turb_contrast = b.track(L"乱流::コントラスト", 100.0, 0.0, 1000.0, 0.1);
 	it.turb_seed = b.track(L"乱流::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// 境界とブリッジ
@@ -282,15 +344,19 @@ State* build() {
 	it.bridge_data = b.add<FILTER_ITEM_DATA<BridgeLines>>(L"ブリッジ::線データ");
 	b.hide(L"ブリッジ::最大距離", L"ブリッジ::自動", Op::EQUAL, 0);
 
+	b.reset_button();
+
 	//------------------------------------------------------------------
 	// 塗り1〜5
+	// 1つのグループ「塗り」に、塗りの数と、区切り「塗りk」ごとの項目を並べる。塗りの数を増やすと区切りと項目が出る
+	b.add<FILTER_ITEM_GROUP>(L"塗り", false);
+	it.fill_count = b.add<FILTER_ITEM_SELECT>(L"塗りの数", 1, g_count_list);
 	for (int k = 1; k <= kMaxFills; k++) {
 		auto& f = it.fill[k - 1];
 		std::wstring g = L"塗り" + std::to_wstring(k);
 		auto n = [&](const wchar_t* s) { return b.name(g + L"::" + s); };
-		LPCWSTR group = b.name(g);
-		b.add<FILTER_ITEM_GROUP>(group, false);
-		if (k >= 2) b.hide(group, L"塗りの数", Op::LESS, k);
+		LPCWSTR sep = b.name(g);
+		b.add<FILTER_ITEM_SEPARATOR>(sep);
 
 		LPCWSTR mode = n(L"塗り方");
 		f.mode = b.add<FILTER_ITEM_SELECT>(mode, k == 1 ? kFillOriginal : kFillColor, g_fill_mode_list);
@@ -305,7 +371,7 @@ State* build() {
 		LPCWSTR mapping = n(L"割り当て");
 		f.mapping = b.add<FILTER_ITEM_SELECT>(mapping, kMapTrail, g_mapping_list);
 		f.duration = b.track(n(L"持続時間"), 1.0, 0.01, 100.0, 0.01);
-		f.start = b.track(n(L"開始"), 0.0, 0.0, 1000.0, 0.1);
+		f.start = b.track(n(L"開始"), 10.0 * (k - 1), 0.0, 1000.0, 0.1);	// 塗り1は0、2は10、3は20…（実機の要望）
 		f.end = b.track(n(L"終了"), 0.0, 0.0, 1000.0, 0.1, L"なし");
 		f.repeat = b.track(n(L"繰り返し"), 1.0, 1.0, 50.0, 1.0);
 		f.grow = b.track(n(L"拡大縮小"), 0.0, -200.0, 200.0, 0.1);
@@ -321,7 +387,10 @@ State* build() {
 		b.hide(color, mode, Op::NOT_EQUAL, kFillColor);
 		b.hide(gradient, mode, Op::NOT_EQUAL, kFillGradient);
 		b.hide(mapping, mode, Op::NOT_EQUAL, kFillGradient);
+		if (k >= 2) b.hide_after(sep, L"塗りの数", Op::LESS, k);
 	}
+
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// 全体
@@ -331,12 +400,16 @@ State* build() {
 	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
 	it.char_delay = b.track(L"全体::文字ごとの遅延", 0.0, 0.0, 10.0, 0.01);
 
+	b.reset_button();
+
 	//------------------------------------------------------------------
 	// 品質
 	b.add<FILTER_ITEM_GROUP>(L"品質", false);
 	it.resolution = b.add<FILTER_ITEM_SELECT>(L"品質::計算解像度", kResFull, g_resolution_list);
 	it.antialias = b.add<FILTER_ITEM_CHECK>(L"品質::アンチエイリアス", true);
 	it.preview_input = b.add<FILTER_ITEM_CHECK>(L"品質::元画像を薄く", false);
+
+	b.reset_button();
 
 	//------------------------------------------------------------------
 	// プリセット
@@ -359,6 +432,12 @@ State& state() {
 } // namespace
 
 const Items& items() { return state().items; }
+
+const ResetGroup* reset_group(int index) {
+	const auto& r = state().builder.resets();
+	if (index < 0 || index >= static_cast<int>(r.size())) return nullptr;
+	return &r[static_cast<size_t>(index)];
+}
 
 void** item_list() { return state().list; }
 

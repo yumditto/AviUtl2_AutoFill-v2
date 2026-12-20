@@ -1,0 +1,87 @@
+// 入力のアルファから T と確認表示用の画像を作る（CPU の処理をまとめた物。S8）
+// engine.cpp と af2cli の bench が同じ処理を通るように、ここに置く
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "core/bridge.h"
+#include "core/fmm.h"
+#include "core/half.h"
+#include "core/image.h"
+#include "core/resample.h"
+#include "core/seeds.h"
+#include "core/speed_map.h"
+
+namespace af2 {
+
+enum class SourceKind { Points = 0, Noise = 1, Layer = 2 };
+
+struct ArrivalInput {
+	ImageF alpha;  // 0〜1
+	ImageF luma;   // 輝度×アルファ（流れのマップを使うときだけ）
+	double border = 0.0;		// 境界の強さ 0〜1
+	double border_expand = 0.0; // px
+
+	bool bridge_auto = false;
+	double bridge_max_distance = 0.0;
+	double bridge_thickness = 0.0;
+	std::vector<Segment> bridge_lines;	// 画像の座標
+	ImageF bridge_layer;				// 別レイヤーの値（中央に置く）。空なら無し
+
+	bool map_border = false, map_flow = false, map_turbulence = false;
+	BorderSlowParams border_slow;
+	FlowParams flow;
+	TurbulenceParams turbulence;
+	ImageF map_layer;  // 空なら無し
+	double map_influence = 0.0;
+
+	SourceKind source = SourceKind::Points;
+	std::vector<Source> points;	 // 画像の座標。半径0でも確認表示は1pxの円
+	NoiseSeedParams noise;
+	std::function<double(double)> sec_to_t;
+	ImageF layer_value;	 // レイヤー始点。空なら始点無し
+
+	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
+	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
+	double extend_px = 0.0;  // 形の外の T を延ばす距離（px。拡大する塗りがあるとき。0なら延ばさない）
+};
+
+// 始点に関係しない途中の結果（S8）。点を動かしただけなら、これを使い回して FMM から先だけ計算する
+struct ArrivalField {
+	int width = 0, height = 0;	// 出力の大きさ
+	double scale = 1.0;			// 計算解像度。speed と reach はこの倍率の大きさ
+	ImageF speed;	// F（速度マップを掛けた後）
+	ImageF reach;	// 塗りが通れる所（形＋橋。点を通れる所へ動かすのに使う）
+	bool has_geom = false;
+	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
+	Image<int16_t> gx, gy;
+	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
+	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
+	AutoBridgeStats bridges;
+	std::vector<std::pair<std::string, double>> timings;
+};
+
+struct ArrivalOutput {
+	PackedArrival packed;
+	float visible_t_max = 0.0f, visible_t_min = 0.0f;
+	std::vector<uint16_t> geom_half;  // R 符号つき距離、G/B 近い形へのずれ、A 延ばした T − 近い形の T（形の距離が無ければ空）
+	FmmStats fmm;
+	int moved = 0;	// 透明な所から動かした点の数
+	std::vector<std::pair<std::string, double>> timings;  // 段階ごとの ms（ログと計測用）
+};
+
+// 始点に関係しない所（境界・橋・速度マップ・形の距離）
+void compute_field(const ArrivalInput& in, ArrivalField& field, int threads);
+// 始点から先（始点・FMM・外へ延ばす・詰める）。field は compute_field で同じ形から作った物
+void compute_from_field(const ArrivalInput& in, const ArrivalField& field, ArrivalOutput& out, int threads);
+
+// 両方を続けて行う。threads：並列に使うスレッドの数（1なら並列にしない）
+void compute_arrival(const ArrivalInput& in, ArrivalField& field, ArrivalOutput& out, int threads);
+
+// キャッシュが使うバイト数の目安
+size_t field_bytes(const ArrivalField& field);
+size_t arrival_bytes(const ArrivalOutput& out);
+
+} // namespace af2

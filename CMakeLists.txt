@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.7.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.8.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -34,8 +34,14 @@ add_library(af2core STATIC
 	src/core/bridge.cpp
 	src/core/fill.cpp
 	src/core/speed_table.cpp
+	src/core/pipeline.cpp
+	src/core/resample.cpp
+	src/core/progress_timeline.cpp
 )
 target_include_directories(af2core PUBLIC src)
+# S8：前処理を並列に動かす（std::thread）
+find_package(Threads REQUIRED)
+target_link_libraries(af2core PUBLIC Threads::Threads)
 
 #----------------------------------------------------------------------
 # テストと確認用プログラム
@@ -119,6 +125,8 @@ if(AF2_BUILD_TESTS)
 		target_include_directories(af2_items_check SYSTEM BEFORE PRIVATE tests/shim)
 	endif()
 	add_test(NAME items COMMAND af2_items_check)
+	# S8：前処理の速さを測る（小さい画像で動くことだけ見る。1080p・4K の数字は test.yml のログに出す）
+	add_test(NAME cli_bench COMMAND af2cli bench 480 270 text 2 1)
 endif()
 
 #----------------------------------------------------------------------

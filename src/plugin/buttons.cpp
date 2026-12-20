@@ -1,6 +1,8 @@
 #include "buttons.h"
 
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -217,7 +219,7 @@ struct Writer {
 		}
 		put(item->name, value ? "1" : "0");
 	}
-	void color(FILTER_ITEM_COLOR* item, uint32_t rgb) {
+	void color(FILTER_ITEM_COLOR* item, uint32_t rgb, uint8_t alpha = 255) {
 		LPCWSTR used = item->name;
 		const char* cur = read(item->name, used);
 		if (!cur) {
@@ -230,15 +232,17 @@ struct Writer {
 		}
 		// 16進6桁（RRGGBB）のときだけ書く。ほかの形は分からないので書かない（未確認）
 		const size_t len = std::strlen(cur);
-		bool hex = len == 6;
+		bool hex = len == 6 || len == 8;
 		for (size_t i = 0; i < len && hex; i++) hex = std::isxdigit(static_cast<unsigned char>(cur[i])) != 0;
-		if (!hex) {
+		// 8桁（アルファつき）は並び順が分からないので、不透明な白（ffffffff、順序によらない）のときだけ書く（未確認）
+		if (!hex || (len == 8 && ((rgb & 0xffffffu) != 0xffffffu || alpha != 255))) {
 			failed++;
 			log::warn(L"[AutoFill2] プリセット：色の形が分からないので書かない（\"%hs\"）", cur);
 			return;
 		}
 		char buf[16];
-		std::snprintf(buf, sizeof(buf), "%06x", rgb & 0xffffffu);
+		if (len == 8) std::snprintf(buf, sizeof(buf), "ffffffff");
+		else std::snprintf(buf, sizeof(buf), "%06x", rgb & 0xffffffu);
 		put(item->name, buf);
 	}
 };
@@ -282,6 +286,69 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.track(u.opacity, f.opacity);
 	}
 	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個", p.name, w.ok, w.failed);
+}
+
+namespace {
+
+void do_reset(int index, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect) {
+	const ui::ResetGroup* g = ui::reset_group(index);
+	if (!g) return;
+	if (!edit || !object || !edit->find_effect || !edit->get_effect_item_value || !edit->set_effect_item_value) {
+		log::warn(L"[AutoFill2] 初期値に戻す：編集の関数が使えない");
+		return;
+	}
+	Writer w{ edit, edit->find_effect(object, effect) };
+	if (!w.effect) {
+		log::warn(L"[AutoFill2] 初期値に戻す：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
+		return;
+	}
+	int skipped = 0;
+	for (const auto& r : g->items) {
+		switch (r.kind) {
+			case ui::ResetItem::kTrack: w.track(static_cast<FILTER_ITEM_TRACK*>(r.item), r.number); break;
+			case ui::ResetItem::kSelect: w.select(static_cast<FILTER_ITEM_SELECT*>(r.item), static_cast<int>(r.number)); break;
+			case ui::ResetItem::kCheck: w.check(static_cast<FILTER_ITEM_CHECK*>(r.item), r.number != 0.0); break;
+			case ui::ResetItem::kColor: w.color(static_cast<FILTER_ITEM_COLOR*>(r.item), r.color, r.alpha); break;
+			case ui::ResetItem::kColorList: {
+				// 色リストの値の形は未確認なので書かない。今の値の形だけログに出す
+				auto* item = static_cast<FILTER_ITEM_COLOR_LIST<ui::kGradientColors>*>(r.item);
+				LPCWSTR used = item->name;
+				const char* cur = w.read(item->name, used);
+				log::info(L"[AutoFill2] 初期値に戻す：グラデーションは戻さない（今の値の形 \"%ls\" = \"%hs\"）", used, cur ? cur : "(読めない)");
+				skipped++;
+				break;
+			}
+			case ui::ResetItem::kData: {
+				// 線ブリッジの線を全部消す
+				Target target;
+				ui::BridgeLines lines;
+				if (read_lines(L"初期値に戻す", edit, object, effect, target, lines)) {
+					ui::BridgeLines empty;
+					write_lines(L"初期値に戻す", edit, target, empty);
+				}
+				break;
+			}
+		}
+	}
+	log::info(L"[AutoFill2] 「%ls」を初期値に戻した：書けた %d 個、書けなかった %d 個、戻さない %d 個", g->name, w.ok, w.failed, skipped);
+}
+
+template <int N>
+void on_reset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) {
+	do_reset(N, edit, object, effect);
+}
+
+template <int... I>
+constexpr std::array<ButtonCallback, sizeof...(I)> make_resets(std::integer_sequence<int, I...>) {
+	return { &on_reset<I>... };
+}
+
+constexpr auto kResets = make_resets(std::make_integer_sequence<int, ui::kMaxResetGroups>{});
+
+} // namespace
+
+ButtonCallback reset_callback(int index) {
+	return index >= 0 && index < ui::kMaxResetGroups ? kResets[static_cast<size_t>(index)] : nullptr;
 }
 
 } // namespace af2::buttons

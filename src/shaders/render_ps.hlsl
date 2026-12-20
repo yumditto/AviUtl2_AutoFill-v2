@@ -165,7 +165,10 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		int2 qd = clamp(int2(round(pos.xy - 0.5 + off)), int2(0, 0), int2(w - 1, h - 1));
 		if (keep_shape == 0 || src.Load(int3(qd, 0)).a > 0.0) q = qd;
 	}
-	float4 g = geom.Load(int3(q, 0));
+	// 形の距離は拡大縮小を使うときだけ送る（使わないときは1×1。S8）
+	uint gw, gh;
+	geom.GetDimensions(gw, gh);
+	float4 g = (gw == uw && gh == uh) ? geom.Load(int3(q, 0)) : float4(0, 0, 0, 0);
 	float sd = g.r;
 	float al = src.Load(int3(q, 0)).a > 0.0 ? 1.0 : 0.0;	 // 形の中は不透明（アルファは最後に掛ける）
 	float4 cs = src.Load(int3(q, 0));

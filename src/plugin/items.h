@@ -1,5 +1,8 @@
 // 設定項目の定義（docs/02_設定項目.md と対応）
 #pragma once
+#include <cstdint>
+#include <vector>
+
 #include "sdk.h"
 
 namespace af2::ui {
@@ -145,6 +148,22 @@ struct Items {
 
 // 最初の呼び出しで全項目を作る。以後は同じものを返す
 const Items& items();
+
+// 「初期値に戻す」ボタンで書き戻す項目（グループごと）。値は項目を作ったときの値
+struct ResetItem {
+	enum Kind { kTrack, kSelect, kCheck, kColor, kColorList, kData } kind;
+	void* item;
+	double number = 0.0;	// トラック・選択・チェック
+	uint32_t color = 0;		// 色（0xRRGGBB）
+	uint8_t alpha = 255;
+};
+struct ResetGroup {
+	LPCWSTR name = nullptr;	// グループの名前
+	std::vector<ResetItem> items;
+};
+constexpr int kMaxResetGroups = 16;
+// index 番目の「初期値に戻す」ボタンのグループ（無ければ nullptr）
+const ResetGroup* reset_group(int index);
 
 // FILTER_PLUGIN_TABLE::items に渡す null 終端のリスト
 void** item_list();

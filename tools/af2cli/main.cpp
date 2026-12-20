@@ -32,6 +32,8 @@
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
+#include "core/parallel.h"
+#include "core/pipeline.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
 #include "core/speed_table.h"
@@ -546,7 +548,7 @@ bool make_scene(const char* path, double px, double py, double speed, CpuScene& 
 		if (v != af2::kNever) t_scale = std::max(t_scale, v);
 	af2::build_sec_table([&](double tv) { return sc.table.sec_at_t(tv); }, t_scale, 1024, sc.sec);
 	af2::shape_geometry(sc.alpha, sc.sd, sc.gx, sc.gy);
-	af2::extend_outside(sc.alpha, sc.t, sc.ext);
+	af2::extend_outside(sc.alpha, sc.t, sc.ext, &sc.sd, 64.0f);  // プラグインと同じく、拡大の距離（ここでは64px）までだけ延ばす
 	return true;
 }
 
@@ -750,6 +752,7 @@ int cmd_fill_style(int argc, char** argv) {
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
+				 "  af2cli bench <幅> <高さ> <text|full> [スレッド数] [回数] [計算解像度]\n"
 				 "  af2cli gen-circle <out.png> <size>\n"
 				 "  af2cli alpha <in.png> <out.png>\n"
 				 "  af2cli pad <in.png> <out.png> <margin>\n"
@@ -766,6 +769,72 @@ void usage() {
 }
 
 } // namespace
+
+
+// S8：CPU の前処理の速さを測る。kind：text（離れた筆画の文字の形）か full（画面全体が不透明）
+// 既定の設定に近い物（流れのマップ、自動の橋、点1つ、形の外を延ばす）で、threads 本と1本を比べる
+af2::ImageF bench_shape(int w, int h, const std::string& kind) {
+	af2::ImageF a(w, h, kind == "full" ? 1.0f : 0.0f);
+	if (kind == "full") return a;
+	// 筆画の並びを横に3回並べて、幅と高さに合わせる（元は 600×220 で3文字）
+	const double sx = w / 1800.0, sy = h / 220.0;
+	std::vector<af2::Segment> base = { { 60, 50, 55, 120 }, { 55, 120, 75, 165 }, { 135, 60, 150, 140 }, { 255, 40, 265, 55 },
+		{ 215, 90, 230, 100 }, { 300, 90, 315, 100 }, { 220, 140, 310, 160 }, { 390, 60, 520, 55 }, { 450, 85, 445, 175 },
+		{ 500, 110, 520, 130 } };
+	std::vector<af2::Segment> segs;
+	for (int k = 0; k < 3; k++)
+		for (const auto& g : base) segs.push_back({ (g.x0 + 600 * k) * sx, g.y0 * sy, (g.x1 + 600 * k) * sx, g.y1 * sy });
+	af2::draw_segments(segs, 14.0 * std::min(sx, sy), a);
+	return a;
+}
+
+int cmd_bench(int argc, char** argv) {
+	if (argc < 5) return 2;
+	const int w = std::atoi(argv[2]), h = std::atoi(argv[3]);
+	const std::string kind = argv[4];
+	const int threads = argc > 5 ? std::atoi(argv[5]) : af2::default_threads();
+	const int reps = argc > 6 ? std::max(std::atoi(argv[6]), 1) : 3;
+	af2::ArrivalInput in;
+	in.scale = argc > 7 ? std::atof(argv[7]) : 1.0;	 // 計算解像度
+	in.alpha = bench_shape(w, h, kind);
+	in.luma = in.alpha;
+	in.border = 1.0;
+	in.bridge_auto = true;
+	in.bridge_thickness = 3.0;
+	in.map_flow = true;
+	in.map_influence = 100.0;
+	in.source = af2::SourceKind::Points;
+	in.points.push_back(af2::Source{ w * 0.5, h * 0.5, 0.0, 0.0 });
+	in.extend_px = 32.0;
+	for (int th : { 1, threads }) {
+		std::vector<double> totals, moves;
+		af2::ArrivalField field;
+		af2::ArrivalOutput out;
+		for (int r = 0; r < reps; r++) {
+			const auto t0 = std::chrono::steady_clock::now();
+			af2::compute_arrival(in, field, out, th);
+			totals.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
+		// 点だけ動かしたとき（途中の結果を使い回す）
+		af2::ArrivalInput moved = in;
+		af2::ArrivalOutput out2;
+		for (int r = 0; r < reps; r++) {
+			moved.points[0].x = w * (0.3 + 0.1 * r);
+			const auto t0 = std::chrono::steady_clock::now();
+			af2::compute_from_field(moved, field, out2, th);
+			moves.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
+		std::sort(totals.begin(), totals.end());
+		std::sort(moves.begin(), moves.end());
+		std::printf("%dx%d %s scale=%.2f threads=%d: %.1f ms, point move %.1f ms (median of %d)\n ", w, h, kind.c_str(), in.scale, th, totals[totals.size() / 2],
+					moves[moves.size() / 2], reps);
+		for (const auto& [name, ms] : field.timings) std::printf(" %s=%.1f", name.c_str(), ms);
+		for (const auto& [name, ms] : out.timings) std::printf(" %s=%.1f", name.c_str(), ms);
+		std::printf("\n  cache %.1f MB, reached %d px\n", (af2::field_bytes(field) + af2::arrival_bytes(out)) / 1048576.0, out.fmm.known);
+		if (th == threads) break;
+	}
+	return 0;
+}
 
 int main(int argc, char** argv) {
 	if (argc < 2) {
@@ -787,6 +856,7 @@ int main(int argc, char** argv) {
 	else if (cmd == "arrival-bridge") rc = cmd_arrival_bridge(argc, argv);
 	else if (cmd == "fill-seq") rc = cmd_fill_seq(argc, argv);
 	else if (cmd == "fill-style") rc = cmd_fill_style(argc, argv);
+	else if (cmd == "bench") rc = cmd_bench(argc, argv);
 	if (rc == 2) usage();
 	return rc;
 }

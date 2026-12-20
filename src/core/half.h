@@ -72,7 +72,8 @@ struct PackedArrival {
 	float scale = 1.0f;			 // T を 0〜1 に直すときの割る数
 };
 
-void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr);
+// threads：並列に使うスレッドの数（結果は同じ）
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr, int threads = 1);
 // 1ピクセルを戻す（テスト用。シェーダーと同じ計算）
 float unpack_arrival_t(const PackedArrival& p, size_t pixel);
 
