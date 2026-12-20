@@ -232,6 +232,28 @@ State* build() {
 	auto& it = st->items;
 
 	//------------------------------------------------------------------
+	// プリセット
+	b.add<FILTER_ITEM_GROUP>(L"プリセット", false);
+	const int n_presets = std::min(presets::count(), 31);
+	for (int i = 0; i < n_presets; i++) g_preset_list[i] = FILTER_ITEM_SELECT::ITEM{ presets::get(i).name, i };
+	g_preset_list[n_presets] = FILTER_ITEM_SELECT::ITEM{ nullptr, 0 };
+	it.preset = b.add<FILTER_ITEM_SELECT>(L"プリセット::種類", 0, g_preset_list);
+	b.add<FILTER_ITEM_BUTTON>(L"適用", &buttons::on_apply_preset);
+
+	//------------------------------------------------------------------
+	// 全体
+	b.add<FILTER_ITEM_GROUP>(L"全体", false);
+	it.edge_blur = b.track(L"全体::縁のぼかし", 0.0, 0.0, 100.0, 0.1);
+	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
+	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
+	it.char_delay = b.track(L"全体::オブジェクト毎の遅延", 0.0, 0.0, 10.0, 0.01);
+	it.char_order = b.add<FILTER_ITEM_SELECT>(L"全体::順番", kOrderForward, g_char_order_list);
+	it.char_seed = b.track(L"順番::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.hide(L"順番::シード", L"全体::順番", Op::NOT_EQUAL, kOrderRandom);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
 	// 基本（開いておく）
 	b.add<FILTER_ITEM_GROUP>(L"基本", true);
 	it.drive = b.add<FILTER_ITEM_SELECT>(L"進め方", kDriveSpeed, g_drive_list);
@@ -453,19 +475,6 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
-	// 全体
-	b.add<FILTER_ITEM_GROUP>(L"全体", false);
-	it.edge_blur = b.track(L"全体::縁のぼかし", 0.0, 0.0, 100.0, 0.1);
-	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
-	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
-	it.char_delay = b.track(L"全体::文字ごとの遅延", 0.0, 0.0, 10.0, 0.01);
-	it.char_order = b.add<FILTER_ITEM_SELECT>(L"全体::順番", kOrderForward, g_char_order_list);
-	it.char_seed = b.track(L"順番::シード", 0.0, 0.0, kSeedMax, 1.0);
-	b.hide(L"順番::シード", L"全体::順番", Op::NOT_EQUAL, kOrderRandom);
-
-	b.reset_button();
-
-	//------------------------------------------------------------------
 	// 品質
 	b.add<FILTER_ITEM_GROUP>(L"品質", false);
 	it.resolution = b.add<FILTER_ITEM_SELECT>(L"品質::計算解像度", kResFull, g_resolution_list);
@@ -473,15 +482,6 @@ State* build() {
 	it.preview_input = b.add<FILTER_ITEM_CHECK>(L"品質::元画像を薄く", false);
 
 	b.reset_button();
-
-	//------------------------------------------------------------------
-	// プリセット
-	b.add<FILTER_ITEM_GROUP>(L"プリセット", false);
-	const int n_presets = std::min(presets::count(), 31);
-	for (int i = 0; i < n_presets; i++) g_preset_list[i] = FILTER_ITEM_SELECT::ITEM{ presets::get(i).name, i };
-	g_preset_list[n_presets] = FILTER_ITEM_SELECT::ITEM{ nullptr, 0 };
-	it.preset = b.add<FILTER_ITEM_SELECT>(L"プリセット::種類", 0, g_preset_list);
-	b.add<FILTER_ITEM_BUTTON>(L"適用", &buttons::on_apply_preset);
 
 	st->list = b.finish();
 	return st;

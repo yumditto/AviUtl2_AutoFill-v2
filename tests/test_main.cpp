@@ -629,7 +629,7 @@ TEST(bands_start_end_repeat) {
 	CHECK(af2::band_cover(150.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);  // 帯の間
 }
 
-// 進行度の時間表：イージングした進行度を、遅れた塗りや文字ごとの遅延にもそのまま使う
+// 進行度の時間表：イージングした進行度を、遅れた塗りやオブジェクト毎の遅延にもそのまま使う
 TEST(progress_timeline_follows_easing) {
 	// 30fps・3秒。0〜2秒でイーズイン（p = 100 × (秒/2)^2）、その後100%のまま
 	std::vector<double> p;
@@ -767,6 +767,12 @@ TEST(line_walls_block_and_fill) {
 	CHECK(t_left != af2::kNever && t_line != af2::kNever);
 	CHECK(t_line > t_left && t_line < t_left + 3.0f);
 	CHECK(t_right == af2::kNever);	// 線の向こうへは行かない（橋なし・境界100%）
+	// 点だけ動かすときは field を使い回す。入力に線が無くても、field に残った線で同じように埋まる
+	af2::ArrivalInput moved = in;
+	moved.wall = af2::ImageF();
+	af2::ArrivalOutput out2;
+	af2::compute_from_field(moved, field, out2, 1);
+	CHECK(af2::unpack_arrival_t(out2.packed, static_cast<size_t>(5 * w + 10)) == t_line);
 	// 自動ブリッジがあれば向こうへも届く
 	in.bridge_auto = true;
 	af2::compute_arrival(in, field, out, 1);

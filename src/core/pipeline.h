@@ -70,6 +70,7 @@ struct ArrivalField {
 	bool has_geom = false;
 	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
 	Image<int16_t> gx, gy;
+	ImageF wall;	// 線画の線（出力の大きさ。無ければ空）。始点から先で線の所を埋めるのに使う
 	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
 	AutoBridgeStats bridges;

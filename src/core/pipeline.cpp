@@ -130,6 +130,8 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 		tm.add("形の距離", ms_since(t0));
 	});
 
+	f.wall = full.wall;
+
 	// 境界の拡張
 	auto t0 = Clock::now();
 	ImageF shape = in.alpha;
@@ -261,9 +263,9 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("出力の大きさに戻す", ms_since(t0));
 	}
 	const ImageF& speed = r != 1.0 ? speed_full : f.speed;
-	if (!in.wall.empty()) {
+	if (!f.wall.empty()) {
 		t0 = Clock::now();
-		fill_walls(in.alpha, in.wall, t);
+		fill_walls(in.alpha, f.wall, t);
 		tm.add("線を埋める", ms_since(t0));
 	}
 
@@ -311,7 +313,7 @@ void compute_arrival(const ArrivalInput& in, ArrivalField& field, ArrivalOutput&
 }
 
 size_t field_bytes(const ArrivalField& f) {
-	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size()) * sizeof(float) +
+	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size() + f.wall.pixels.size()) * sizeof(float) +
 		   (f.gx.pixels.size() + f.gy.pixels.size() + f.map_half.size() + f.shape_half.size() + f.bridge_half.size()) * sizeof(uint16_t);
 }
 
