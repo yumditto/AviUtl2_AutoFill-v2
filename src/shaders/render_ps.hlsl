@@ -5,12 +5,14 @@
 // t2 = 表（幅 table_n）。1行目 = 塗られた秒（R = hi、G = lo × 2048、× sec_scale）、2〜6行目 = 塗り1〜5のグラデーション
 // t3 = 形（R = 符号つき距離、G・B = 外のピクセルから近い形のピクセルへのずれ。src/core/distance.h の shape_geometry。
 //      A = 形の外の「延ばしたT」− 近い形のピクセルの T。src/core/arrival.h の extend_outside）
+// t4 = 塗り方「レイヤー」の画像（S9。中心を合わせて等倍。使わないときは1×1の透明）
 // 出力 = この塗りだけの絵（乗算済み）。形の中は元画像のアルファを掛けずに不透明で描き、最後に final_ps で掛ける
 //        （塗りを重ねたとき、縁に下の塗りの色がにじまないように）
 Texture2D<float4> src : register(t0);
 Texture2D<float4> arrival : register(t1);
 Texture2D<float4> table : register(t2);
 Texture2D<float4> geom : register(t3);
+Texture2D<float4> fill_layer : register(t4);
 
 cbuffer Params : register(b0) {
 	float t_now;	  // 今の t
@@ -35,7 +37,12 @@ cbuffer Params : register(b0) {
 	float displace_size;  // ディスプレイスの模様の大きさ（px）
 	uint seed;		  // ディスプレイスのシード
 	int keep_shape;	  // 1 = 形を保つ（拡大・ディスプレイスで形の外に出さない）
-	int3 unused;
+	float wob_amp;	  // 先端のゆらぎの強さ（px。S9）
+	float wob_size;	  // ゆらぎの模様の大きさ（px）
+	float wob_time;	  // ゆらぎの時間（秒 × 速さ）
+	uint wob_seed;	  // ゆらぎのシード
+	int tile;		  // 1 = レイヤーの画像を並べる
+	int2 unused;
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
 
@@ -65,12 +72,12 @@ float edge_of(float px) {
 	return px >= 0.0 ? 1.0 : 0.0;
 }
 
-// 帯の被覆率（帯の和）。e は太らせる量（px）
-float band_cover(float T, float F, float e) {
+// 帯の被覆率（帯の和）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）
+float band_cover(float T, float F, float e, float n) {
 	float c = 0.0;
 	for (int k = 0; k < band_count; k++) {
-		float front = edge_of((bands[k].x - T) * F + e);
-		float back = bands[k].y > -1e29 ? edge_of((bands[k].y - T) * F - e) : 0.0;
+		float front = edge_of((bands[k].x - T) * F + e + n);
+		float back = bands[k].y > -1e29 ? edge_of((bands[k].y - T) * F - e + n) : 0.0;
 		c = max(c, front * (1.0 - back));
 	}
 	return c;
@@ -83,9 +90,20 @@ float4 gradient_at(float u) {
 	return lerp(table.Load(int3(i, grad_row, 0)), table.Load(int3(i + 1, grad_row, 0)), w);
 }
 
-// 塗りの色（乗算済み）。al = 形のアルファ
-float4 fill_color(float4 c, float T, float al) {
+// 塗りの色（乗算済み）。al = 形のアルファ、q = 読む位置、w・h = 画像の大きさ
+float4 fill_color(float4 c, float T, float al, int2 q, int w, int h) {
 	if (fill_mode == 0) return c.a > 0.0 ? c * (al / c.a) : float4(0, 0, 0, 0);
+	if (fill_mode == 3) {
+		// レイヤー：中心を合わせて等倍（レイヤー始点と同じ置き方）。並べるときは繰り返す
+		uint ulw, ulh;
+		fill_layer.GetDimensions(ulw, ulh);
+		int2 ls = int2(int(ulw), int(ulh));
+		// 半分は uint のシフトで出す（int の割り算は fxc が警告→エラーにする）
+		int2 lp = q + int2(int(ulw >> 1), int(ulh >> 1)) - int2(int(uint(w) >> 1), int(uint(h) >> 1));
+		if (tile != 0) lp -= ls * int2(floor(float2(lp) / float2(ls)));
+		else if (any(lp < 0) || any(lp >= ls)) return float4(0, 0, 0, 0);
+		return fill_layer.Load(int3(lp, 0)) * al;
+	}
 	float4 k = color;
 	if (fill_mode == 2) {
 		float d = max(duration, 1e-4);
@@ -119,6 +137,15 @@ float vnoise(float2 x, uint s) {
 }
 float noise2(float2 x, uint s) {
 	return (vnoise(x, s) * 0.67 + vnoise(x * 2.0 + 17.0, s + 101u) * 0.33) * 2.0 - 1.0;
+}
+
+// 先端のゆらぎ（px）。2つの模様を逆向きに流して混ぜる（時間でなめらかに形が変わる）
+float wobble(float2 xy) {
+	if (wob_amp <= 0.0) return 0.0;
+	float2 x = xy / max(wob_size, 1.0);
+	float2 dt = float2(0.37, 0.21) * wob_time;
+	float n = noise2(x + dt, wob_seed + 31u) * 0.6 + noise2(x * 2.3 - dt * 1.7 + 41.0, wob_seed + 57u) * 0.4;
+	return n * wob_amp;
 }
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {
@@ -189,6 +216,6 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		al *= saturate(-sd + grow + 0.5);	 // 縁から削る
 	}
 	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
-	float cover = band_cover(T, F, grow);
-	return fill_color(cs, T, al) * cover;
+	float cover = band_cover(T, F, grow, wobble(float2(q) + 0.5));
+	return fill_color(cs, T, al, q, w, h) * cover;
 }

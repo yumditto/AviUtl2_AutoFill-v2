@@ -16,7 +16,7 @@
 
 namespace af2 {
 
-enum class SourceKind { Points = 0, Noise = 1, Layer = 2 };
+enum class SourceKind { Points = 0, Noise = 1, Layer = 2, Edge = 3, Brightness = 4 };
 
 struct ArrivalInput {
 	ImageF alpha;  // 0〜1
@@ -42,9 +42,22 @@ struct ArrivalInput {
 	NoiseSeedParams noise;
 	std::function<double(double)> sec_to_t;
 	ImageF layer_value;	 // レイヤー始点。空なら始点無し
+	// 明るさ始点（S9）：元画像の明るさや色（0〜1、出力の大きさ）
+	ImageF source_value;
+	double value_duration = 2.0, value_contrast = 100.0;
+	bool value_invert = false;
+	// 辺始点（S9）
+	EdgeMode edge_mode = EdgeMode::Direction;
+	double edge_angle = 0.0;
+
+	// 線画の線（S9）：1 = 線（形の中で境界として扱い、塗りは線の両側が埋まってから線に入る）。空なら無し
+	ImageF wall;
+	// 速度マップの元画像の明るさ・色（S9。0〜1、出力の大きさ）。空なら無し
+	ImageF map_image;
 
 	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
+	bool need_view = true;	 // 確認表示用の画像（形・橋・速度マップの half）を作る（表示＝速度マップ・境界とブリッジ、下地＝速度マップのとき）
 	double extend_px = 0.0;  // 形の外の T を延ばす距離（px。拡大する塗りがあるとき。0なら延ばさない）
 };
 
@@ -57,6 +70,7 @@ struct ArrivalField {
 	bool has_geom = false;
 	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
 	Image<int16_t> gx, gy;
+	ImageF wall;	// 線画の線（出力の大きさ。無ければ空）。始点から先で線の所を埋めるのに使う
 	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
 	AutoBridgeStats bridges;

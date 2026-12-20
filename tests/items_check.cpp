@@ -139,8 +139,14 @@ int main() {
 	for (int i = 0; i < af2::ui::kMaxResetGroups; i++)
 		if (af2::ui::reset_group(i)) resets++;
 	if (type_count[L"button"] != 3 + (resets - 1)) fail("初期値に戻すボタンの数");
-	const auto* g0 = af2::ui::reset_group(0);
-	if (!g0 || std::wstring(g0->name) != L"基本" || g0->items.size() < 20) fail("基本の初期値の表");
+	// グループの順：プリセット（ボタンなし）→ 全体 → 基本 → …
+	auto group_name = [](int i) {
+		const auto* g = af2::ui::reset_group(i);
+		return g ? std::wstring(g->name) : std::wstring();
+	};
+	if (group_name(0) != L"プリセット" || group_name(1) != L"全体" || group_name(2) != L"基本") fail("グループの順");
+	const auto* g_basic = af2::ui::reset_group(2);
+	if (!g_basic || g_basic->items.size() < 20) fail("基本の初期値の表");
 	if (ui.fill[0].gradient->num != 2) fail("グラデーションの初期は2色");
 
 	std::printf("%s（%d件の問題）\n", g_errors == 0 ? "OK" : "NG", g_errors);

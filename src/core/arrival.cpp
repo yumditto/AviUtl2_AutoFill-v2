@@ -1,5 +1,7 @@
 #include "core/arrival.h"
 
+#include "core/distance.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -62,6 +64,55 @@ void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out, const Ima
 	fast_marching_from(speed, known, out);
 	for (size_t i = 0; i < t.pixels.size(); i++)
 		if (alpha.pixels[i] >= 0.5f) out.pixels[i] = t.pixels[i];
+}
+
+ImageF line_walls(const ImageF& alpha, const ImageF& luma, bool dark, double threshold) {
+	ImageF wall(alpha.width, alpha.height, 0.0f);
+	const float th = static_cast<float>(threshold);
+	for (size_t i = 0; i < alpha.pixels.size(); i++) {
+		if (alpha.pixels[i] < 0.5f) continue;
+		const float l = luma.pixels[i];
+		wall.pixels[i] = (dark ? l < th : l > th) ? 1.0f : 0.0f;
+	}
+	return wall;
+}
+
+void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t) {
+	// 線のピクセルは、いちばん近い「線でない形のピクセル」と同じ所に属する（線の両側で半分ずつ）。
+	// そのピクセルが塗られたら、距離の分だけ遅れて埋まる（線に沿って先へ伸びていかない）
+	Image<uint8_t> mark(t.width, t.height, 0);
+	bool any_wall = false;
+	for (size_t i = 0; i < t.pixels.size(); i++) {
+		const bool w = wall.pixels[i] >= 0.5f;
+		if (!w && alpha.pixels[i] >= 0.5f) mark.pixels[i] = 1;
+		if (w && alpha.pixels[i] > 0.0f) any_wall = true;
+	}
+	if (!any_wall) return;
+	Image<int32_t> nearest;
+	nearest_marked(mark, nearest);
+	constexpr int kNear = 3;
+	for (int y = 0; y < t.height; y++) {
+		for (int x = 0; x < t.width; x++) {
+			const size_t i = t.index(x, y);
+			if (wall.pixels[i] < 0.5f || alpha.pixels[i] <= 0.0f) continue;
+			float best = t.pixels[i];
+			const int32_t j = nearest.pixels[i];
+			if (j >= 0 && t.pixels[static_cast<size_t>(j)] != kNever) {
+				const int jx = j % t.width, jy = j / t.width;
+				best = std::min(best, t.pixels[static_cast<size_t>(j)] + static_cast<float>(std::hypot(x - jx, y - jy)));
+			}
+			// 細い線の真ん中は両側から同じ距離なので、近く（3px）の塗られた側からも取る（片側だけ塗られても線が欠けない）
+			for (int oy = -kNear; oy <= kNear; oy++) {
+				for (int ox = -kNear; ox <= kNear; ox++) {
+					const int nx = x + ox, ny = y + oy;
+					if (!t.inside(nx, ny) || mark.at(nx, ny) == 0) continue;
+					const float tv = t.at(nx, ny);
+					if (tv != kNever) best = std::min(best, tv + static_cast<float>(std::hypot(ox, oy)));
+				}
+			}
+			t.pixels[i] = best;
+		}
+	}
 }
 
 float visible_t_min(const ImageF& alpha, const ImageF& t) {

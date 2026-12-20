@@ -5,12 +5,15 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "core/float_pack.h"
 #include "core/hash.h"
 #include "core/arrival.h"
+#include "core/char_order.h"
+#include "core/color_channel.h"
 #include "core/bridge.h"
 #include "core/distance.h"
 #include "core/fill.h"
@@ -626,7 +629,7 @@ TEST(bands_start_end_repeat) {
 	CHECK(af2::band_cover(150.0f, 1.0f, 0.0f, b, false, 0.0f) == 0.0f);  // 帯の間
 }
 
-// 進行度の時間表：イージングした進行度を、遅れた塗りや文字ごとの遅延にもそのまま使う
+// 進行度の時間表：イージングした進行度を、遅れた塗りやオブジェクト毎の遅延にもそのまま使う
 TEST(progress_timeline_follows_easing) {
 	// 30fps・3秒。0〜2秒でイーズイン（p = 100 × (秒/2)^2）、その後100%のまま
 	std::vector<double> p;
@@ -666,6 +669,181 @@ TEST(progress_timeline_follows_easing) {
 	over.build({ 0.0, 60.0, 40.0, 80.0 }, 1.0);
 	CHECK(std::abs(over.sec_reaching(50.0 * 4.0, 400.0) - 50.0 / 60.0) < 1e-9);	// 50% は 0〜1秒の間（0 → 60）
 	CHECK(std::abs(over.sec_reaching(70.0 * 4.0, 400.0) - 2.5) < 1e-9);	   // 70% は 2〜3秒の間（60 → 80）
+}
+
+// S9：文字の順番
+TEST(char_order_ranks) {
+	using af2::CharOrder;
+	CHECK(af2::char_rank(0, 5, CharOrder::Forward, 0) == 0.0 && af2::char_rank(4, 5, CharOrder::Forward, 0) == 4.0);
+	CHECK(af2::char_rank(0, 5, CharOrder::Backward, 0) == 4.0 && af2::char_rank(4, 5, CharOrder::Backward, 0) == 0.0);
+	// 中央から：5文字なら 2,1,0,1,2。4文字なら 1,0,0,1（真ん中の2文字が同時）
+	CHECK(af2::char_rank(2, 5, CharOrder::FromCenter, 0) == 0.0 && af2::char_rank(0, 5, CharOrder::FromCenter, 0) == 2.0);
+	CHECK(af2::char_rank(1, 4, CharOrder::FromCenter, 0) == 0.0 && af2::char_rank(2, 4, CharOrder::FromCenter, 0) == 0.0);
+	CHECK(af2::char_rank(0, 4, CharOrder::FromCenter, 0) == 1.0);
+	// 外側から：両端が0
+	CHECK(af2::char_rank(0, 5, CharOrder::FromOutside, 0) == 0.0 && af2::char_rank(4, 5, CharOrder::FromOutside, 0) == 0.0);
+	CHECK(af2::char_rank(2, 5, CharOrder::FromOutside, 0) == 2.0);
+	// ランダム：0〜n−1 の並べ替えで、同じシードなら同じ、違うシードなら（たいてい）違う
+	std::vector<int> seen(10, 0);
+	bool differs = false;
+	for (int i = 0; i < 10; i++) {
+		const double r = af2::char_rank(i, 10, CharOrder::Random, 7);
+		CHECK(r == af2::char_rank(i, 10, CharOrder::Random, 7));
+		seen[static_cast<size_t>(r)]++;
+		if (r != af2::char_rank(i, 10, CharOrder::Random, 8)) differs = true;
+	}
+	for (int v : seen) CHECK(v == 1);
+	CHECK(differs);
+	CHECK(af2::char_rank(0, 1, CharOrder::Random, 3) == 0.0);
+}
+
+// S9：色の値
+TEST(color_channel_values) {
+	using af2::ColorChannel;
+	CHECK(af2::channel_value(255, 0, 0, 255, ColorChannel::Red, false) == 1.0f);
+	CHECK(af2::channel_value(255, 0, 0, 255, ColorChannel::Green, false) == 0.0f);
+	CHECK(std::abs(af2::channel_value(255, 255, 255, 128, ColorChannel::Luma, true) - 128.0f / 255.0f) < 1e-4f);
+	CHECK(af2::channel_value(255, 0, 0, 255, ColorChannel::Saturation, false) == 1.0f);
+	CHECK(af2::channel_value(200, 200, 200, 255, ColorChannel::Saturation, false) == 0.0f);
+	CHECK(af2::channel_value(10, 20, 30, 77, ColorChannel::Alpha, false) == 77.0f / 255.0f);
+}
+
+// S9：明るさ始点と辺始点
+TEST(value_and_edge_seeds) {
+	// 明るさ：明るい所ほど早い。暗い所からなら逆
+	af2::ImageF v(3, 1, 0.0f);
+	v.pixels = { 1.0f, 0.5f, 0.0f };
+	af2::ImageF init, st;
+	auto t_of = [](double sec) { return sec * 100.0; };
+	af2::value_seeds(v, 2.0, 100.0, false, t_of, init, st);
+	CHECK(init.pixels[0] == 0.0f && std::abs(init.pixels[1] - 100.0f) < 1e-3f && std::abs(init.pixels[2] - 200.0f) < 1e-3f);
+	af2::value_seeds(v, 2.0, 100.0, true, t_of, init, st);
+	CHECK(init.pixels[2] == 0.0f && std::abs(init.pixels[0] - 200.0f) < 1e-3f);
+	// 辺・一方向（左から）：かたまり2つ（x 2〜4 と x 10〜12）。左のかたまりは0、右は線が届いたとき（8px後）
+	af2::ImageF a(16, 4, 0.0f);
+	for (int y = 0; y < 4; y++) {
+		for (int x = 2; x <= 4; x++) a.at(x, y) = 1.0f;
+		for (int x = 10; x <= 12; x++) a.at(x, y) = 1.0f;
+	}
+	af2::edge_seeds(a, af2::EdgeMode::Direction, 0.0, init, st);
+	CHECK(init.at(2, 1) == 0.0f);
+	CHECK(std::abs(init.at(10, 1) - 8.0f) < 1e-4f);
+	CHECK(std::abs(init.at(3, 1) - 1.0f) < 1e-4f);	// 帯の2列目は1px後
+	CHECK(init.at(4, 1) == af2::kNever);  // かたまりの奥（2px先）は始点ではない
+	CHECK(init.at(6, 1) == af2::kNever);  // 透明な所
+	// 右から（180°）：右のかたまりの右端が0
+	af2::edge_seeds(a, af2::EdgeMode::Direction, 180.0, init, st);
+	CHECK(init.at(12, 1) == 0.0f && std::abs(init.at(4, 1) - 8.0f) < 1e-4f);
+	// 外周：縁だけが始点
+	af2::ImageF sq(8, 8, 0.0f);
+	for (int y = 1; y < 7; y++)
+		for (int x = 1; x < 7; x++) sq.at(x, y) = 1.0f;
+	af2::edge_seeds(sq, af2::EdgeMode::Outline, 0.0, init, st);
+	CHECK(init.at(1, 3) == 0.0f && init.at(3, 1) == 0.0f && init.at(3, 3) == af2::kNever && init.at(0, 0) == af2::kNever);
+}
+
+// S9：線画の線を境界に
+TEST(line_walls_block_and_fill) {
+	// 20×10 の白い板の真ん中に縦の黒い線（x = 10）。左から始めると、線で止まり、線は左が埋まったあとに埋まる
+	const int w = 20, h = 10;
+	af2::ImageF alpha(w, h, 1.0f), luma(w, h, 1.0f);
+	for (int y = 0; y < h; y++) luma.at(10, y) = 0.0f;
+	af2::ImageF wall = af2::line_walls(alpha, luma, true, 0.5);
+	CHECK(wall.at(10, 3) == 1.0f && wall.at(9, 3) == 0.0f);
+	af2::ArrivalInput in;
+	in.alpha = alpha;
+	in.border = 1.0;
+	in.bridge_auto = false;
+	in.need_geom = false;
+	in.wall = wall;
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 2.5, 5.5, 1.0, 0.0 });
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 1);
+	const float t_left = af2::unpack_arrival_t(out.packed, static_cast<size_t>(5 * w + 8));
+	const float t_line = af2::unpack_arrival_t(out.packed, static_cast<size_t>(5 * w + 10));
+	const float t_right = af2::unpack_arrival_t(out.packed, static_cast<size_t>(5 * w + 13));
+	CHECK(t_left != af2::kNever && t_line != af2::kNever);
+	CHECK(t_line > t_left && t_line < t_left + 3.0f);
+	CHECK(t_right == af2::kNever);	// 線の向こうへは行かない（橋なし・境界100%）
+	// 点だけ動かすときは field を使い回す。入力に線が無くても、field に残った線で同じように埋まる
+	af2::ArrivalInput moved = in;
+	moved.wall = af2::ImageF();
+	af2::ArrivalOutput out2;
+	af2::compute_from_field(moved, field, out2, 1);
+	CHECK(af2::unpack_arrival_t(out2.packed, static_cast<size_t>(5 * w + 10)) == t_line);
+	// 自動ブリッジがあれば向こうへも届く
+	in.bridge_auto = true;
+	af2::compute_arrival(in, field, out, 1);
+	CHECK(af2::unpack_arrival_t(out.packed, static_cast<size_t>(5 * w + 13)) != af2::kNever);
+}
+
+// S9：辺始点と明るさ始点を pipeline に通す（計算解像度1/2でも同じ単位）
+TEST(pipeline_edge_and_brightness) {
+	const int w = 64, h = 32;
+	af2::ImageF alpha(w, h, 1.0f);
+	af2::ArrivalInput in;
+	in.alpha = alpha;
+	in.border = 1.0;
+	in.need_geom = false;
+	in.sec_to_t = [](double s) { return s * 100.0; };
+	in.source = af2::SourceKind::Edge;
+	in.edge_angle = 0.0;
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 2);
+	// 左端から右へ：x = 40 の T は約40
+	const float t40 = af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 40));
+	CHECK(std::abs(t40 - 40.0f) < 2.0f);
+	in.scale = 0.5;
+	af2::compute_arrival(in, field, out, 2);
+	std::printf("  辺始点 1/2：x=40 の T %.2f\n", af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 40)));
+	CHECK(std::abs(af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 40)) - 40.0f) < 3.0f);
+	// 明るさ：左が明るい横グラデーション。持続時間1秒（t 100）。右ほど遅く始まる
+	in.scale = 1.0;
+	in.source = af2::SourceKind::Brightness;
+	in.source_value = af2::ImageF(w, h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) in.source_value.at(x, y) = 1.0f - static_cast<float>(x) / (w - 1);
+	in.value_duration = 1.0;
+	af2::compute_arrival(in, field, out, 2);
+	const float a0 = af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 0));
+	const float a63 = af2::unpack_arrival_t(out.packed, static_cast<size_t>(16 * w + 63));
+	CHECK(a0 < 1.0f && a63 > a0 && a63 <= 100.5f);
+}
+
+// 個別オブジェクトのパーツの時間がずれていても、今の進行度に合う時刻を表から探す（ちらつきの直し）
+TEST(progress_timeline_sec_matching) {
+	af2::ProgressTimeline tl;
+	tl.build({ 0.0, 0.0, 10.0, 30.0, 60.0, 100.0, 100.0, 100.0 }, 1.0);
+	double s = -1.0;
+	CHECK(tl.sec_matching(20.0, 0.0, s) && std::abs(s - 2.5) < 1e-9);	   // 10 → 30 の真ん中
+	CHECK(tl.sec_matching(30.0, 7.0, s) && std::abs(s - 3.0) < 1e-9);	   // ちょうどフレームの値
+	CHECK(tl.sec_matching(100.0, 6.5, s) && std::abs(s - 6.5) < 1e-9);	   // 止まっている所の中ならそのまま
+	CHECK(tl.sec_matching(100.0, 2.0, s) && std::abs(s - 5.0) < 1e-9);	   // 止まっている所の端
+	CHECK(tl.sec_matching(0.0, 0.7, s) && std::abs(s - 0.7) < 1e-9);
+	CHECK(!tl.sec_matching(150.0, 0.0, s));
+	// 行って戻る動きでは、近い方
+	af2::ProgressTimeline up_down;
+	up_down.build({ 0.0, 50.0, 100.0, 50.0, 0.0 }, 1.0);
+	CHECK(up_down.sec_matching(50.0, 3.2, s) && std::abs(s - 3.0) < 1e-9);
+	CHECK(up_down.sec_matching(50.0, 0.4, s) && std::abs(s - 1.0) < 1e-9);
+}
+
+// 並列：スレッドの中の例外は、全部を待ってから呼んだ所へ投げ直す（プロセスが落ちない）
+TEST(parallel_for_rethrows) {
+	bool caught = false;
+	try {
+		af2::parallel_for(1000, 4, [](int b, int) {
+			if (b > 0) throw std::runtime_error("x");
+		});
+	} catch (const std::runtime_error&) {
+		caught = true;
+	}
+	CHECK(caught);
+	CHECK(af2::threads_for_pixels(110 * 193) == 1);	// 個別オブジェクトのパーツの大きさ
+	CHECK(af2::threads_for_pixels(3840LL * 2160) >= 1);
 }
 
 TEST(blend_modes) {

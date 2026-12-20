@@ -36,6 +36,40 @@ double ProgressTimeline::t_at(double sec, double t_max) const {
 	return std::clamp(p, 0.0, 100.0) / 100.0 * t_max;
 }
 
+bool ProgressTimeline::sec_matching(double progress, double near_sec, double& out) const {
+	const size_t n = progress_.size();
+	if (n == 0) return false;
+	const double tol = 1e-6 * std::max(1.0, std::fabs(progress));
+	double best = 0.0, best_d = 1e300;
+	bool found = false;
+	auto consider = [&](double sec) {
+		const double dd = std::fabs(sec - near_sec);
+		if (dd < best_d) {
+			best_d = dd;
+			best = sec;
+			found = true;
+		}
+	};
+	for (size_t i = 0; i < n; i++) {
+		const double a = progress_[i];
+		if (std::fabs(a - progress) <= tol) {
+			// 同じ値が続く所（止まっている所）は、near_sec がその中ならそれ自身
+			size_t j = i;
+			while (j + 1 < n && std::fabs(progress_[j + 1] - progress) <= tol) j++;
+			const double s0 = i / fps_, s1 = j / fps_;
+			consider(std::clamp(near_sec, s0, s1));
+			i = j;
+			continue;
+		}
+		if (i + 1 < n) {
+			const double b = progress_[i + 1];
+			if ((a < progress && progress < b) || (b < progress && progress < a)) consider((i + (progress - a) / (b - a)) / fps_);
+		}
+	}
+	if (found) out = best;
+	return found;
+}
+
 double ProgressTimeline::sec_reaching(double t, double t_max) const {
 	if (running_max_.empty()) return 0.0;
 	const double p = t_max > 0.0 ? t / t_max * 100.0 : 0.0;
