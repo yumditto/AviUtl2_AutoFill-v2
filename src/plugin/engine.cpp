@@ -804,6 +804,10 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 
 	// 3. 今の t
+	// 進行度100%の t：見えている所の T の最大に、先端が柔らかい分（網点の幅・縁のぼかし・ゆらぎ・アンチエイリアス）を足す。
+	// 足さないと、100%になった瞬間に残りの網点などが一気に埋まる（実機の動画。個別オブジェクトのパーツごとにカクつく）
+	const double soft_px = s.tip.width + s.edge_blur * 0.5 + s.wobble_amount + 0.5;
+	const double t_full = static_cast<double>(c.visible_t_max) + soft_px;
 	// 秒：速度モードと、進行度が動く進行度モードはオブジェクトの先頭からの秒。
 	// 進行度が動かない進行度モードは「速度」欄の値で t を秒に直す（前からの決定事項）
 	double t_now = 0.0, now_sec = 0.0;
@@ -827,7 +831,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	} else if (const ProgressTimeline* tl = progress_timeline(v, d, s)) {
 		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
 		// 「その秒の進行度」から作る（進行度のイージングが、塗り2〜5やオブジェクト毎の遅延にもそのまま遅れて付く）
-		const double vmax = c.visible_t_max;
+		const double vmax = t_full;
 		// 今の時刻：個別オブジェクトのパーツなどで時間がずれていると、オブジェクトのフレームの値と「今の進行度」が合わない。
 		// そのときは表の中で今の進行度と同じ値になる、いちばん近い時刻を今とする（パーツごとに毎フレーム同じ答えになる）
 		double base_sec = frame_now / fps_of(v);
@@ -855,7 +859,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 				shift_t = delay_sec * progress_speed;
 			}
 		}
-		t_now = std::clamp(progress, 0.0, 100.0) / 100.0 * c.visible_t_max - shift_t;
+		t_now = std::clamp(progress, 0.0, 100.0) / 100.0 * t_full - shift_t;
 		now_sec = t_now / progress_speed;
 		if (progress >= 100.0 && shift_t == 0.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
 		sec_of_t = [&](double t) { return t / progress_speed; };
