@@ -40,13 +40,13 @@ void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out
 // 形に沿う流れ：輪郭からの深さの上に筋を置く。luma はエッジ検出のときに使う（0〜1）
 void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads = 1);
 // 乱流ノイズ（オブジェクト座標、画像の中心が0）
-void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out);
+void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out, int threads = 1);
 // 別レイヤーの値（中心を合わせて等倍。外は1 = 影響なし）
 void layer_map(int width, int height, const ImageF& value, ImageF& out);
 
 // m に掛け合わせる（m が空なら写す）
 void multiply_into(ImageF& m, const ImageF& map);
 // F に S = exp(−k ×（1 − m）) を掛ける。influence は %（100で k = 1.5）
-void apply_speed_map(ImageF& speed, const ImageF& m, double influence);
+void apply_speed_map(ImageF& speed, const ImageF& m, double influence, int threads = 1);
 
 } // namespace af2

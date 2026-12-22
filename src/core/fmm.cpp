@@ -2,83 +2,119 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <utility>
 
 namespace af2 {
 
 namespace {
 
-enum : uint8_t { kFar = 0, kTrial = 1, kKnown = 2, kBorder = 3 };
-
-// 位置つきの4分ヒープ（候補の T を下げるときに入れ直さない。S8で速くした）
-class Heap {
+// 候補の待ち行列。小さい T から取り出す。同じ T なら番号の小さい方を先にする（並べ方で結果が変わらないように）
+// T を幅 width_ の箱に分けて入れ、今の箱だけを並べ替える。1つの大きいヒープより、メモリの遠い所を触らないので速い。
+// T が下がったときは入れ直し、古い方は取り出したときに捨てる（使う側が今の T と比べる）
+class FrontQueue {
 public:
-	explicit Heap(size_t n) : pos_(n, -1) {}
-	bool empty() const { return items_.empty(); }
-	// 入っていなければ足す。入っていて今より小さければ下げる
-	void push_or_decrease(int index, float t) {
-		int p = pos_[static_cast<size_t>(index)];
-		if (p < 0) {
-			p = static_cast<int>(items_.size());
-			items_.push_back(Item{ t, index });
+	FrontQueue() : boxes_(kBoxes) {}
+
+	void push(float t, int index) {
+		const uint64_t key = make_key(t, index);
+		// 窓の外と、窓を作る前（始点）は far_ に置き、窓を動かすときに入れ直す
+		const double b = (static_cast<double>(t) - origin_) * inv_width_;
+		if (box_ >= kBoxes || !(b < kBoxes)) {
+			far_.push_back(key);
+			return;
+		}
+		const int box = b > 0.0 ? static_cast<int>(b) : 0;
+		if (box <= box_) {
+			// 今の箱に入る物（並べ替えたあとに来た物）は、小さいヒープで持つ
+			late_.push_back(key);
+			std::push_heap(late_.begin(), late_.end(), std::greater<uint64_t>());
 		} else {
-			if (!(t < items_[static_cast<size_t>(p)].t)) return;
-			items_[static_cast<size_t>(p)].t = t;
+			boxes_[static_cast<size_t>(box)].push_back(key);
 		}
-		up(p);
 	}
-	int pop() {
-		const int top = items_[0].index;
-		pos_[static_cast<size_t>(top)] = -1;
-		const Item last = items_.back();
-		items_.pop_back();
-		if (!items_.empty()) {
-			items_[0] = last;
-			pos_[static_cast<size_t>(last.index)] = 0;
-			down(0);
+	bool pop(float& t, int& index) {
+		while (now_.empty() && late_.empty())
+			if (!next_box()) return false;
+		uint64_t key;
+		if (late_.empty() || (!now_.empty() && now_.back() < late_.front())) {
+			key = now_.back();
+			now_.pop_back();
+		} else {
+			std::pop_heap(late_.begin(), late_.end(), std::greater<uint64_t>());
+			key = late_.back();
+			late_.pop_back();
 		}
-		return top;
+		index = static_cast<int>(static_cast<uint32_t>(key));
+		t = key_t(key);
+		return true;
 	}
 
 private:
-	struct Item {
+	static constexpr int kBoxes = 2048;
+	static constexpr double kWidth = 1.0 / 64.0;	// 箱の幅の最小（T は px。1つの箱が数十個になり、並べ替えが軽い）
+
+	// 上32bit = 大小の順がそのまま比べられる形の T、下32bit = 番号
+	static uint64_t make_key(float t, int index) {
+		uint32_t bits;
+		t += 0.0f;	// −0 を 0 にする
+		std::memcpy(&bits, &t, sizeof(bits));
+		bits = (bits & 0x80000000u) ? ~bits : (bits | 0x80000000u);
+		return (static_cast<uint64_t>(bits) << 32) | static_cast<uint32_t>(index);
+	}
+	static float key_t(uint64_t key) {
+		uint32_t bits = static_cast<uint32_t>(key >> 32);
+		bits = (bits & 0x80000000u) ? (bits & 0x7fffffffu) : ~bits;
 		float t;
-		int index;
-	};
-	// 同じ T なら番号の小さい方を先にする（並べ方で結果が変わらないように）
-	static bool less(const Item& a, const Item& b) { return a.t < b.t || (a.t == b.t && a.index < b.index); }
-	void set(int p, const Item& it) {
-		items_[static_cast<size_t>(p)] = it;
-		pos_[static_cast<size_t>(it.index)] = p;
+		std::memcpy(&t, &bits, sizeof(t));
+		return t;
 	}
-	void up(int p) {
-		const Item it = items_[static_cast<size_t>(p)];
-		while (p > 0) {
-			const int parent = (p - 1) >> 2;
-			if (!less(it, items_[static_cast<size_t>(parent)])) break;
-			set(p, items_[static_cast<size_t>(parent)]);
-			p = parent;
-		}
-		set(p, it);
-	}
-	void down(int p) {
-		const int n = static_cast<int>(items_.size());
-		const Item it = items_[static_cast<size_t>(p)];
+	// 次の、中身のある箱へ進む。無ければ false
+	bool next_box() {
 		for (;;) {
-			const int c0 = p * 4 + 1;
-			if (c0 >= n) break;
-			int best = c0;
-			const int c1 = std::min(c0 + 4, n);
-			for (int c = c0 + 1; c < c1; c++)
-				if (less(items_[static_cast<size_t>(c)], items_[static_cast<size_t>(best)])) best = c;
-			if (!less(items_[static_cast<size_t>(best)], it)) break;
-			set(p, items_[static_cast<size_t>(best)]);
-			p = best;
+			while (++box_ < kBoxes) {
+				auto& b = boxes_[static_cast<size_t>(box_)];
+				if (b.empty()) continue;
+				now_.swap(b);
+				b.clear();
+				std::sort(now_.begin(), now_.end(), std::greater<uint64_t>());
+				return true;
+			}
+			if (far_.empty()) return false;
+			move_window();
 		}
-		set(p, it);
 	}
-	std::vector<Item> items_;
-	std::vector<int> pos_;
+	// 窓を far_ の最小から始め直す。箱の幅は、far_ の半分くらいが窓に入るように決める
+	// （遅い所が多いと T がとても大きく散らばる。幅が決まっていると、窓を何度も動かすことになる）
+	void move_window() {
+		uint64_t low = far_.front();
+		for (uint64_t k : far_) low = std::min(low, k);
+		std::vector<uint64_t> sample;
+		const size_t step = far_.size() / 1024 + 1;
+		for (size_t i = 0; i < far_.size(); i += step) sample.push_back(far_[i]);
+		std::nth_element(sample.begin(), sample.begin() + static_cast<std::ptrdiff_t>(sample.size() / 2), sample.end());
+		const double t0 = key_t(low), t_half = key_t(sample[sample.size() / 2]);
+		origin_ = t0;
+		inv_width_ = 1.0 / std::max(kWidth, (t_half - t0) / (kBoxes / 2));
+		box_ = -1;
+		std::vector<uint64_t> rest;
+		for (uint64_t k : far_) {
+			const double b = (static_cast<double>(key_t(k)) - origin_) * inv_width_;
+			if (b < kBoxes) boxes_[static_cast<size_t>(b)].push_back(k);
+			else rest.push_back(k);
+		}
+		far_.swap(rest);
+	}
+
+	std::vector<std::vector<uint64_t>> boxes_;
+	std::vector<uint64_t> now_;	 // 今の箱（大きい順。後ろから取り出す）
+	std::vector<uint64_t> late_;  // 今の箱に後から来た物（最小ヒープ）
+	std::vector<uint64_t> far_;	 // 窓の外
+	double origin_ = 0.0, inv_width_ = 1.0;
+	int box_ = kBoxes;	// 今の箱の番号。最初は窓が無いので、全部 far_ に入れる
 };
 
 // 1つの軸の上流側の値。second が使えるときは2次精度にする
@@ -95,86 +131,80 @@ public:
 	static constexpr int kPad = 2;
 	Marcher(const ImageF& speed, ImageF& out) : w_(speed.width), h_(speed.height), W_(speed.width + 2 * kPad), out_(out) {
 		const size_t N = static_cast<size_t>(W_) * static_cast<size_t>(h_ + 2 * kPad);
-		F_.assign(N, 0.0f);
-		T_.assign(N, kNever);
-		state_.assign(N, kBorder);
+		known_.assign(N, kNever);
+		cells_.assign(N, Cell{ kNever, 0.0f });
 		for (int y = 0; y < h_; y++) {
-			const size_t p = at(0, y);
-			std::copy_n(&speed.pixels[static_cast<size_t>(y) * static_cast<size_t>(w_)], static_cast<size_t>(w_), &F_[p]);
-			std::fill_n(&state_[p], static_cast<size_t>(w_), kFar);
+			const float* f = &speed.pixels[static_cast<size_t>(y) * static_cast<size_t>(w_)];
+			Cell* c = &cells_[at(0, y)];
+			for (int x = 0; x < w_; x++) c[x].f = f[x] > 0.0f ? f[x] : 0.0f;
 		}
-		heap_ = Heap(N);
 	}
 	size_t at(int x, int y) const { return static_cast<size_t>(y + kPad) * static_cast<size_t>(W_) + static_cast<size_t>(x + kPad); }
 
 	void candidate(size_t p, float t) {
-		if (state_[p] == kKnown || !(t < T_[p])) return;
-		T_[p] = t;
-		state_[p] = kTrial;
-		heap_.push_or_decrease(static_cast<int>(p), t);
+		if (known(p) || !(t < cells_[p].t)) return;
+		cells_[p].t = t;
+		queue_.push(t, static_cast<int>(p));
 	}
-	void freeze(size_t p, float t) {
-		T_[p] = t;
-		state_[p] = kKnown;
-	}
-	bool known(size_t p) const { return state_[p] == kKnown; }
-	bool open(size_t p) const { return state_[p] == kFar || state_[p] == kTrial; }
+	void freeze(size_t p, float t) { known_[p] = t; }
+	bool known(size_t p) const { return known_[p] != kNever; }
+	// まだ確定していなくて、広がれる所
+	bool open(size_t p) const { return known_[p] == kNever && cells_[p].f > 0.0f; }
 	// 確定した所の隣を候補にする
 	void push_neighbors(size_t p) {
 		const size_t nb[4] = { p + 1, p - 1, p + static_cast<size_t>(W_), p - static_cast<size_t>(W_) };
 		for (size_t q : nb) {
 			if (!open(q)) continue;
 			const double t = solve(q);
-			if (t < T_[q]) {
-				T_[q] = static_cast<float>(t);
-				state_[q] = kTrial;
-				heap_.push_or_decrease(static_cast<int>(q), T_[q]);
+			if (t < cells_[q].t) {
+				cells_[q].t = static_cast<float>(t);
+				queue_.push(cells_[q].t, static_cast<int>(q));
 			}
 		}
 	}
 	void run() {
-		while (!heap_.empty()) {
-			const size_t p = static_cast<size_t>(heap_.pop());
-			state_[p] = kKnown;
+		float t;
+		int index;
+		while (queue_.pop(t, index)) {
+			const size_t p = static_cast<size_t>(index);
+			// 下がる前の古い候補と、もう確定した所は捨てる
+			if (known(p) || t != cells_[p].t) continue;
+			known_[p] = cells_[p].t;
 			push_neighbors(p);
 		}
 		for (int y = 0; y < h_; y++)
-			std::copy_n(&T_[at(0, y)], static_cast<size_t>(w_), &out_.pixels[static_cast<size_t>(y) * static_cast<size_t>(w_)]);
+			std::copy_n(&known_[at(0, y)], static_cast<size_t>(w_), &out_.pixels[static_cast<size_t>(y) * static_cast<size_t>(w_)]);
 	}
 
 private:
+	struct Cell {
+		float t;  // 候補の T
+		float f;  // 速さ（0 = 通れない。枠も0）
+	};
 	Axis axis(size_t p, size_t step) const {
 		Axis a;
-		double best = kNever;
-		double best2 = kNever;
-		const size_t p1[2] = { p - step, p + step };
-		const size_t p2[2] = { p - 2 * step, p + 2 * step };
-		for (int k = 0; k < 2; k++) {
-			if (state_[p1[k]] != kKnown) continue;
-			const double t1 = T_[p1[k]];
-			if (t1 >= best) continue;
-			best = t1;
-			best2 = kNever;
-			if (state_[p2[k]] == kKnown && T_[p2[k]] <= t1) best2 = T_[p2[k]];
-		}
-		if (best == kNever) return a;
+		// 確定していない所は kNever なので、小さい方が上流
+		const float m = known_[p - step], n = known_[p + step];
+		const bool back = m <= n;
+		const float t1 = back ? m : n;
+		if (t1 == kNever) return a;
+		const float t2 = known_[back ? p - 2 * step : p + 2 * step];
 		a.valid = true;
-		a.first = best;
-		if (best2 != kNever) {
+		a.first = t1;
+		if (t2 <= t1) {
 			a.alpha = 9.0 / 4.0;
-			a.beta = (4.0 * best - best2) / 3.0;
+			a.beta = (4.0 * a.first - t2) / 3.0;
 		} else {
 			a.alpha = 1.0;
-			a.beta = best;
+			a.beta = a.first;
 		}
 		return a;
 	}
 
 	double solve(size_t p) const {
-		const double f = F_[p];
-		if (!(f > 0.0)) return kNever;
 		const Axis ax = axis(p, 1);
 		const Axis ay = axis(p, static_cast<size_t>(W_));
+		const double f = cells_[p].f;
 		const double rhs = 1.0 / (f * f);
 		// Σ alpha (t - beta)^2 = rhs を解く。上流条件（t ≧ beta）を満たさなければ軸を減らす
 		auto two = [&](const Axis& a, const Axis& b, double& t) {
@@ -205,9 +235,9 @@ private:
 
 	int w_, h_, W_;
 	ImageF& out_;
-	std::vector<float> F_, T_;
-	std::vector<uint8_t> state_;
-	Heap heap_{ 0 };
+	std::vector<float> known_;	// 確定した T（まだの所は kNever）
+	std::vector<Cell> cells_;
+	FrontQueue queue_;
 };
 
 FmmStats stats_of(const ImageF& out) {

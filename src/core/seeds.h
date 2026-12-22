@@ -22,8 +22,9 @@ struct NoiseSeedParams {
 };
 
 // 画像の中心を(0,0)とするオブジェクト座標でノイズを読む
+// threads：並列に使うスレッドの数（結果は同じ。sec_to_t は同時に呼ばれる）
 void noise_seeds(int width, int height, const NoiseSeedParams& p, const std::function<double(double)>& sec_to_t, ImageF& initial,
-				 ImageF& strength);
+				 ImageF& strength, int threads = 1);
 
 // value：別レイヤーの値（0〜1）。中心を合わせて等倍で置く（決定事項）
 void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, ImageF& strength);

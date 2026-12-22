@@ -21,8 +21,8 @@ void dt1d(const float* f, int n, float* d, std::vector<int>& v, std::vector<doub
 	z[0] = -1e30;
 	z[1] = 1e30;
 	auto inter = [&](int q, int p) {
-		return ((static_cast<double>(f[q]) + static_cast<double>(q) * q) - (static_cast<double>(f[p]) + static_cast<double>(p) * p)) /
-			   (2.0 * q - 2.0 * p);
+		const double d = (static_cast<double>(f[q]) + static_cast<double>(q) * q) - (static_cast<double>(f[p]) + static_cast<double>(p) * p);
+		return q - p == 1 ? d * 0.5 : d / (2.0 * q - 2.0 * p);  // 隣どうしが多いので、割り算を省く（値は同じ）
 	};
 	for (int q = 1; q < n; q++) {
 		double s = inter(q, v[static_cast<size_t>(k)]);
@@ -43,17 +43,41 @@ void dt1d(const float* f, int n, float* d, std::vector<int>& v, std::vector<doub
 	}
 }
 
+// 列ごとに、いちばん近い印の行を求める（印が無い列は −1。上と下が同じ距離なら上）。
+// 上から下、下から上へ1行ずつ見るだけで決まる。メモリを順に読むので、列ごとに解くより速い
+template <typename Marked>
+void nearest_row(int w, int h, Marked&& marked, std::vector<int32_t>& row, int threads) {
+	row.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+	parallel_for(w, threads, [&](int x0, int x1) {
+		for (int y = 0; y < h; y++) {
+			int32_t* r = &row[static_cast<size_t>(y) * w];
+			const int32_t* up = y > 0 ? r - w : nullptr;
+			for (int x = x0; x < x1; x++) r[x] = marked(static_cast<size_t>(y) * w + x) ? y : (up ? up[x] : -1);
+		}
+		std::vector<int32_t> below(static_cast<size_t>(x1 - x0), -1);
+		for (int y = h - 1; y >= 0; y--) {
+			int32_t* r = &row[static_cast<size_t>(y) * w];
+			for (int x = x0; x < x1; x++) {
+				int32_t& b = below[static_cast<size_t>(x - x0)];
+				if (r[x] == y) b = y;
+				else if (b >= 0 && (r[x] < 0 || b - y < y - r[x])) r[x] = b;
+			}
+		}
+	});
+}
+
 // 印（cost 0）からの距離。cost は w×h、kInf か 0。列・行ごとに分けて並列にできる
 void edt(int w, int h, std::vector<float>& cost, ImageF& out, int threads) {
 	// 列
-	parallel_for(w, threads, [&](int x0, int x1) {
-		std::vector<int> v;
-		std::vector<double> z;
-		std::vector<float> f(static_cast<size_t>(h)), d(static_cast<size_t>(h));
-		for (int x = x0; x < x1; x++) {
-			for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = cost[static_cast<size_t>(y) * w + x];
-			dt1d(f.data(), h, d.data(), v, z);
-			for (int y = 0; y < h; y++) cost[static_cast<size_t>(y) * w + x] = d[static_cast<size_t>(y)];
+	std::vector<int32_t> row;
+	nearest_row(w, h, [&](size_t i) { return cost[i] == 0.0f; }, row, threads);
+	parallel_for(h, threads, [&](int y0, int y1) {
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = static_cast<size_t>(y) * w + x;
+				const double d = row[i] - y;
+				if (row[i] >= 0) cost[i] = static_cast<float>(d * d);
+			}
 		}
 	});
 	// 行
@@ -114,7 +138,8 @@ void nearest1d(const double* f, int n, int* out, std::vector<int>& v, std::vecto
 		if (!(f[q] < 1e29)) continue;
 		while (!v.empty()) {
 			const int p = v.back();
-			const double s = ((f[q] + static_cast<double>(q) * q) - (f[p] + static_cast<double>(p) * p)) / (2.0 * q - 2.0 * p);
+			const double e = (f[q] + static_cast<double>(q) * q) - (f[p] + static_cast<double>(p) * p);
+			const double s = q - p == 1 ? e * 0.5 : e / (2.0 * q - 2.0 * p);	// 隣どうしが多いので、割り算を省く（値は同じ）
 			if (s <= z.back()) {
 				v.pop_back();
 				z.pop_back();
@@ -147,18 +172,8 @@ void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest, int t
 	nearest = Image<int32_t>(w, h, -1);
 	if (w <= 0 || h <= 0) return;
 	// 列ごとに、いちばん近い印の行
-	Image<int32_t> row(w, h, -1);
-	parallel_for(w, threads, [&](int x0, int x1) {
-		std::vector<int> v;
-		std::vector<double> z;
-		std::vector<double> f(static_cast<size_t>(h));
-		std::vector<int> idx(static_cast<size_t>(h));
-		for (int x = x0; x < x1; x++) {
-			for (int y = 0; y < h; y++) f[static_cast<size_t>(y)] = marked.at(x, y) ? 0.0 : 1e30;
-			nearest1d(f.data(), h, idx.data(), v, z);
-			for (int y = 0; y < h; y++) row.at(x, y) = idx[static_cast<size_t>(y)];
-		}
-	});
+	std::vector<int32_t> row;
+	nearest_row(w, h, [&](size_t i) { return marked.pixels[i] != 0; }, row, threads);
 	// 行ごとに、列の結果（縦の距離の二乗）をコストにして横に解く
 	parallel_for(h, threads, [&](int y0, int y1) {
 		std::vector<int> v;
@@ -167,13 +182,13 @@ void nearest_marked(const Image<uint8_t>& marked, Image<int32_t>& nearest, int t
 		std::vector<int> idx(static_cast<size_t>(w));
 		for (int y = y0; y < y1; y++) {
 			for (int x = 0; x < w; x++) {
-				const int r = row.at(x, y);
+				const int r = row[static_cast<size_t>(y) * w + x];
 				f[static_cast<size_t>(x)] = r < 0 ? 1e30 : static_cast<double>(r - y) * (r - y);
 			}
 			nearest1d(f.data(), w, idx.data(), v, z);
 			for (int x = 0; x < w; x++) {
 				const int c = idx[static_cast<size_t>(x)];
-				nearest.at(x, y) = c < 0 ? -1 : row.at(c, y) * w + c;
+				nearest.at(x, y) = c < 0 ? -1 : row[static_cast<size_t>(y) * w + c] * w + c;
 			}
 		}
 	});
@@ -195,21 +210,23 @@ void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image
 	nearest_marked(mask, nearest, threads);
 	ImageF inside;
 	distance_to_outside(mask, inside, threads);
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			const size_t i = mask.index(x, y);
-			if (mask.pixels[i]) {
-				dist.pixels[i] = -inside.pixels[i];
-				continue;
+	parallel_for(h, threads, [&](int y0, int y1) {
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = mask.index(x, y);
+				if (mask.pixels[i]) {
+					dist.pixels[i] = -inside.pixels[i];
+					continue;
+				}
+				const int32_t k = nearest.pixels[i];
+				const int nx = k % w, ny = k / w;
+				const int ox = std::clamp(nx - x, -32767, 32767), oy = std::clamp(ny - y, -32767, 32767);
+				dist.pixels[i] = std::sqrt(static_cast<float>(ox) * ox + static_cast<float>(oy) * oy);
+				dx.pixels[i] = static_cast<int16_t>(ox);
+				dy.pixels[i] = static_cast<int16_t>(oy);
 			}
-			const int32_t k = nearest.pixels[i];
-			const int nx = k % w, ny = k / w;
-			const int ox = std::clamp(nx - x, -32767, 32767), oy = std::clamp(ny - y, -32767, 32767);
-			dist.pixels[i] = std::sqrt(static_cast<float>(ox) * ox + static_cast<float>(oy) * oy);
-			dx.pixels[i] = static_cast<int16_t>(ox);
-			dy.pixels[i] = static_cast<int16_t>(oy);
 		}
-	}
+	});
 }
 
 void blur(ImageF& img, double radius, int threads) {
