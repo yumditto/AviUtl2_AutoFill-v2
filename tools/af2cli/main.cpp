@@ -350,6 +350,10 @@ int cmd_arrival_s9(int argc, char** argv) {
 	} else if (mode == "mapimage") {
 		in.map_image = channel_img(static_cast<int>(a));
 		in.map_influence = 100.0;
+	} else if (mode == "default") {
+		// 新しく掛けた直後と同じ：真ん中の点1つ、自動ブリッジあり（プラグインと同じ流れを通す）
+		in.bridge_auto = true;
+		in.bridge_thickness = 3.0;
 	} else if (mode == "outlinefirst") {
 		// 輪郭を先に（S10）：a = 太さ px、b = 中の開始 %。始点は左寄りの点
 		in.points[0].x = img.width * 0.15;
@@ -866,7 +870,7 @@ void usage() {
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
-				 "  af2cli arrival-s9 <in.png> <out_prefix> <edge|outline|bright|wall|mapimage> [a b border%% speed seconds]\n"
+				 "  af2cli arrival-s9 <in.png> <out_prefix> <default|edge|outline|bright|wall|mapimage|outlinefirst> [a b border%% speed seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
 				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
 				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n"

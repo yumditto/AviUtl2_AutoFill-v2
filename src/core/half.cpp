@@ -7,11 +7,13 @@
 
 namespace af2 {
 
-void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength, int threads) {
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength, int threads,
+				  const ImageF* visible) {
 	const size_t n = t.pixels.size();
 	float t_max = 0.0f;
-	for (float v : t.pixels)
-		if (v != kNever) t_max = std::max(t_max, v);
+	const bool use_visible = visible && visible->pixels.size() == n;
+	for (size_t i = 0; i < n; i++)
+		if (t.pixels[i] != kNever && (!use_visible || visible->pixels[i] > 0.0f)) t_max = std::max(t_max, t.pixels[i]);
 	out.scale = t_max > 1e-6f ? t_max : 1.0f;
 	out.data.resize(n * 4);
 	const double inv = 1.0 / out.scale;
@@ -26,7 +28,7 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, cons
 				p[0] = float_to_half(kNeverMark);
 				p[1] = 0;
 			} else {
-				const double u = static_cast<double>(v) * inv;
+				const double u = std::min(static_cast<double>(v) * inv, 1.0);
 				const uint16_t hi = float_to_half(static_cast<float>(u));
 				const double rest = u - static_cast<double>(half_to_float(hi));
 				p[0] = hi;

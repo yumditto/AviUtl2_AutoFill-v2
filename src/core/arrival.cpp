@@ -12,7 +12,10 @@ void speed_from_alpha(const ImageF& alpha, double border_strength, ImageF& speed
 	const float k = static_cast<float>(1.0 - std::clamp(border_strength, 0.0, 1.0));
 	speed = ImageF(alpha.width, alpha.height, 0.0f);
 	for (size_t i = 0; i < alpha.pixels.size(); i++) {
-		const float a = std::clamp(alpha.pixels[i], 0.0f, 1.0f);
+		// ごく小さい値は0にする。橋の縁のアンチエイリアスで 2e-16 のような値が出ると、そこの T が 1e15 になり、
+		// GPU に渡すときの割る数（T の最大）が大きくなりすぎて、全部の T が0になる（実機：2フレーム目で全体が出た）
+		const float raw = std::clamp(alpha.pixels[i], 0.0f, 1.0f);
+		const float a = raw < kMinCover ? 0.0f : raw;
 		speed.pixels[i] = a + (1.0f - a) * k;
 	}
 }

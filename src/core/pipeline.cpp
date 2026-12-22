@@ -355,7 +355,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("外へ延ばす", ms_since(t1));
 	});
 	t0 = Clock::now();
-	pack_arrival(t, speed, out.packed, &strength, threads);
+	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha);
 	out.visible_t_max = visible_t_max(in.alpha, t);
 	out.visible_t_min = visible_t_min(in.alpha, t);
 	tm.add("詰める", ms_since(t0));

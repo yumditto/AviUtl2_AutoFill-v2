@@ -847,6 +847,42 @@ TEST(parallel_for_rethrows) {
 	CHECK(af2::threads_for_pixels(3840LL * 2160) >= 1);
 }
 
+// 橋の縁にごく小さい値があっても、見える所の T がつぶれない（花の画像が2フレーム目で全部出た）
+TEST(tiny_bridge_cover_keeps_visible_t) {
+	const int w = 60, h = 20;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	in.bridge_layer = af2::ImageF(w, h, 0.0f);
+	for (int y = 5; y < 15; y++) {
+		for (int x = 5; x < 50; x++) in.alpha.at(x, y) = 1.0f;
+		in.bridge_layer.at(50, y) = 2.2e-16f;  // 形のすぐ隣
+		in.bridge_layer.at(2, y) = 0.01f;
+	}
+	in.border = 1.0;
+	in.bridge_auto = false;
+	in.need_geom = false;
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 5.5, 10.5, 1.0, 0.0 });
+	for (double scale : { 1.0, 0.5, 2.0 }) {
+		in.scale = scale;
+		af2::ArrivalField field;
+		af2::ArrivalOutput out;
+		af2::compute_arrival(in, field, out, 1);
+		CHECK(out.packed.scale < 100.0f);
+		const float t = af2::unpack_arrival_t(out.packed, static_cast<size_t>(10 * w + 45));
+		CHECK(t > 36.0f && t < 44.0f);
+	}
+	// 見えない所の大きい T は割る数に入れず、最大に丸める
+	af2::ImageF t(3, 1, 0.0f), f(3, 1, 1.0f), vis(3, 1, 1.0f);
+	t.pixels = { 10.0f, 100.0f, 1e15f };
+	vis.pixels[2] = 0.0f;
+	af2::PackedArrival p;
+	af2::pack_arrival(t, f, p, nullptr, 1, &vis);
+	CHECK(p.scale == 100.0f);
+	CHECK(std::abs(af2::unpack_arrival_t(p, 0) - 10.0f) < 0.001f);
+	CHECK(af2::unpack_arrival_t(p, 2) == 100.0f);
+}
+
 // S10：ループ再生の時刻
 TEST(loop_time_repeat_and_pingpong) {
 	CHECK(af2::loop_time(3.5, 0, 2.0) == 3.5);

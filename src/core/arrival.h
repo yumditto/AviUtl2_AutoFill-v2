@@ -8,6 +8,9 @@
 
 namespace af2 {
 
+// 通れると見なす A の最小（8bit のアルファの最小 1/255 より小さい）。これより小さい所は A = 0 と同じ
+constexpr float kMinCover = 1.0f / 1024.0f;
+
 // F = S ×（A +（1 − A）×（1 − 境界の強さ））。S1では S = 1
 // alpha：0〜1、border_strength：0〜1
 void speed_from_alpha(const ImageF& alpha, double border_strength, ImageF& speed);
