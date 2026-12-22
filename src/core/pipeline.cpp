@@ -359,8 +359,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	});
 	t0 = Clock::now();
 	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha);
-	out.visible_t_max = visible_t_max(in.alpha, t);
-	out.visible_t_min = visible_t_min(in.alpha, t);
+	out.visible = visible_range(in.alpha, t, speed, threads);
 	tm.add("詰める", ms_since(t0));
 	ext_task.get();
 

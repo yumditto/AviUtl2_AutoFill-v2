@@ -19,6 +19,7 @@
 #include "core/char_order.h"
 #include "core/color_channel.h"
 #include "core/fill.h"
+#include "core/fill_plan.h"
 #include "core/half.h"
 #include "core/hash.h"
 #include "core/image.h"
@@ -27,6 +28,7 @@
 #include "core/pipeline.h"
 #include "core/speed_table.h"
 #include "effect_data.h"
+#include "gpu_cache.h"
 #include "items.h"
 #include "log.h"
 #include "shaders/blur_ps.h"
@@ -507,6 +509,39 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int
 	return true;
 }
 
+// 描画1回の時間の内訳（遅い所を実機のログで見つけるため）。同じ物が続くとうるさいので、間をあけて平均を出す
+enum FrameStage { kStageRead = 0, kStageCalc, kStagePlan, kStageSend, kStageDraw, kStageCount };
+class FrameStats {
+public:
+	void add(const double (&ms)[kStageCount], int drawn, int fills) {
+		using Clock = std::chrono::steady_clock;
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto now = Clock::now();
+		if (count_ == 0 && lines_ == 0) next_ = now + std::chrono::seconds(5);
+		for (int i = 0; i < kStageCount; i++) sum_[i] += ms[i];
+		drawn_ += drawn;
+		fills_ += fills;
+		count_++;
+		if (now < next_) return;
+		const double k = 1.0 / count_;
+		double total = 0.0;
+		for (double s : sum_) total += s * k;
+		log::info(L"[AutoFill2] 描画の平均（%d 回）：%.2f ms（読み戻し=%.2f 到達時間=%.2f 準備=%.2f 送る=%.2f 描く=%.2f）、描いた塗り %d / %d",
+				  count_, total, sum_[kStageRead] * k, sum_[kStageCalc] * k, sum_[kStagePlan] * k, sum_[kStageSend] * k, sum_[kStageDraw] * k,
+				  drawn_, fills_);
+		for (double& s : sum_) s = 0.0;
+		count_ = drawn_ = fills_ = 0;
+		next_ = now + (++lines_ < 3 ? std::chrono::seconds(10) : std::chrono::seconds(60));
+	}
+
+private:
+	std::mutex mutex_;
+	double sum_[kStageCount] = {};
+	int count_ = 0, drawn_ = 0, fills_ = 0, lines_ = 0;
+	std::chrono::steady_clock::time_point next_;
+};
+FrameStats g_frame_stats;
+
 } // namespace
 
 bool render(FILTER_PROC_VIDEO* v) {
@@ -516,6 +551,13 @@ bool render(FILTER_PROC_VIDEO* v) {
 	if (!v->get_image_resource_size(L"object", &w, &h) || w <= 0 || h <= 0) return false;
 	const Settings s = read_settings();
 	std::lock_guard<std::mutex> lock(d->mutex);
+	double stage_ms[kStageCount] = {};
+	auto stage_start = std::chrono::steady_clock::now();
+	auto stage_end = [&](FrameStage stage) {
+		const auto now = std::chrono::steady_clock::now();
+		stage_ms[stage] += std::chrono::duration<double, std::milli>(now - stage_start).count();
+		stage_start = now;
+	};
 
 	// 1. 速度の表と、秒を t に直す関数（進行度モードでは「速度」欄の値で直す。決定事項）
 	// 速度の表は速度モードだけで使う（進行度モードでは作らない。個別オブジェクトでパーツごとにトラックを読まないように）
@@ -524,9 +566,14 @@ bool render(FILTER_PROC_VIDEO* v) {
 	auto sec_to_t = [&](double sec) { return s.drive == ui::kDriveSpeed ? table.t_at_sec(sec) : sec * s.speed; };
 
 	// 2. 入力のアルファ（と別レイヤー）→ キー → T
-	std::vector<PIXEL_RGBA> pixels(static_cast<size_t>(w) * static_cast<size_t>(h));
+	// 読み戻し用のメモリは使い回す（毎フレーム作ると、0で埋める時間がかかる）
+	static thread_local std::vector<PIXEL_RGBA> pixels;
+	static thread_local std::vector<uint8_t> alpha8;
+	pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+	alpha8.resize(pixels.size());
+	stage_end(kStagePlan);
 	v->get_image_data(pixels.data());
-	std::vector<uint8_t> alpha8(pixels.size());
+	stage_end(kStageRead);
 	for (size_t i = 0; i < pixels.size(); i++) alpha8[i] = pixels[i].a;
 	Hasher hf(3);	// 始点に関係しない所（形・境界・橋・速度マップ）
 	Hasher hs(2);	// 始点
@@ -772,9 +819,10 @@ bool render(FILTER_PROC_VIDEO* v) {
 			return false;
 		}
 		c.packed = std::move(out.packed);
-		c.visible_t_max = out.visible_t_max;
-		c.visible_t_min = out.visible_t_min;
+		c.visible = out.visible;
 		c.geom_half = std::move(out.geom_half);
+		c.packed_gpu.reset();
+		c.geom_gpu.reset();
 		c.key = key;
 		c.width = w;
 		c.height = h;
@@ -803,11 +851,13 @@ bool render(FILTER_PROC_VIDEO* v) {
 				  d->cache_bytes / 1048576.0, total / 1048576.0);
 	}
 
+	stage_end(kStageCalc);
+
 	// 3. 今の t
 	// 進行度100%の t：見えている所の T の最大に、先端が柔らかい分（網点の幅・縁のぼかし・ゆらぎ・アンチエイリアス）を足す。
 	// 足さないと、100%になった瞬間に残りの網点などが一気に埋まる（実機の動画。個別オブジェクトのパーツごとにカクつく）
 	const double soft_px = s.tip.width + s.edge_blur * 0.5 + s.wobble_amount + 0.5;
-	const double t_full = static_cast<double>(c.visible_t_max) + soft_px;
+	const double t_full = static_cast<double>(c.visible.t_max) + soft_px;
 	// 秒：速度モードと、進行度が動く進行度モードはオブジェクトの先頭からの秒。
 	// 進行度が動かない進行度モードは「速度」欄の値で t を秒に直す（前からの決定事項）
 	double t_now = 0.0, now_sec = 0.0;
@@ -872,17 +922,67 @@ bool render(FILTER_PROC_VIDEO* v) {
 		return t_of_progress ? t_of_progress(sec) : sec * progress_speed;
 	};
 
-	// 塗られた秒の表と、塗り1〜5のグラデーション（毎フレーム作る。小さいので軽い）
+	// 描く塗りを決める。見えない塗り（始まっていない、上の塗りに全部隠れる）は描かない（src/core/fill_plan.h）
+	// 順序の小さい方から（同じなら塗りの番号順）
+	// t が0以下（1フレーム目、進行度0%、オブジェクト毎の遅延で始まる前）は何も塗らない。
+	// 始点の半径の中は T = 0 なので、そのままだと1フレーム目に点が出てしまう
+	const bool result_view = s.view == ui::kViewResult;
+	std::vector<Band> bands[ui::kMaxFills];
+	FillPlan plan;
+	if (t_now > 0.0) {
+		std::vector<int> order;
+		for (int k = 0; k < s.fill_count; k++) order.push_back(k);
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.fills[a].order < s.fills[b].order; });
+		std::vector<PlanFill> fills;
+		for (int k : order) {
+			const auto& f = s.fills[k];
+			bands[k] = make_bands(now_sec, f.start, f.end, f.repeat, f.duration, t_of_sec);
+			PlanFill p;
+			p.index = k;
+			p.blend = static_cast<Blend>(f.blend);
+			p.opacity = static_cast<float>(f.opacity);
+			p.original = f.mode == ui::kFillOriginal;
+			p.opaque = p.original || (f.mode == ui::kFillColor && f.color.a == 255) ||
+					   (f.mode == ui::kFillGradient &&
+						std::all_of(f.gradient.begin(), f.gradient.end(), [](const GradientStop& g) { return g.a >= 1.0f; }));
+			p.started = std::any_of(bands[k].begin(), bands[k].end(), [](const Band& b) { return b.t_start > -1e29f; });
+			// 先端から1になるまでの px。網点の先端では、縁のぼかしは使わない（render_ps.hlsl の band_cover）
+			p.full = bands_full(bands[k], c.visible, (s.tip.width > 0.0f ? s.tip.width : std::max(s.edge_blur * 0.5, 0.5)) + s.wobble_amount);
+			p.grow = f.grow;
+			p.blur = f.blur;
+			p.displace = f.displace;
+			p.keep_shape = f.keep_shape;
+			fills.push_back(p);
+		}
+		plan = plan_fills(fills, c.visible.all_reached);
+	}
+	// 先端の縁取り（S10）：先端がまだ形の中にあるときだけ
+	const std::vector<Band> line_band{ Band{ static_cast<float>(t_now), -1e30f } };
+	const bool draw_line = t_now > 0.0 && s.line_width > 0.0 && s.line_opacity > 0.0 &&
+						   !bands_full(line_band, c.visible, s.line_width + std::max(s.edge_blur * 0.5, 0.5) + s.wobble_amount);
+	// 元画像の塗りが全部を覆っていて、ほかに足す物が無ければ、元画像のまま（GPU で何もしない）
+	if (result_view && plan.source_only && !draw_line && max_grow <= 0.0 && s.output == ui::kOutputResult &&
+		s.composite == ui::kCompositeNone && !s.preview_input) {
+		stage_end(kStagePlan);
+		g_frame_stats.add(stage_ms, 0, s.fill_count);
+		return true;
+	}
+
+	// 塗られた秒の表と、塗り1〜5のグラデーション。使う塗りがあるときだけ作って送る
 	constexpr int kTableN = 1024, kGradN = 256, kTableRows = 1 + ui::kMaxFills;
 	SecTable sec_table;
-	build_sec_table(sec_of_t, c.packed.scale, kTableN, sec_table);
-	std::vector<uint16_t> table_data(static_cast<size_t>(kTableN) * kTableRows * 4, 0);
-	for (int i = 0; i < kTableN; i++) {
-		uint16_t* p = &table_data[static_cast<size_t>(i) * 4];
-		split_half(sec_table.sec[static_cast<size_t>(i)] / sec_table.sec_scale, p[0], p[1]);
-		p[3] = float_to_half(1.0f);
-	}
-	for (int k = 0; k < std::max(s.fill_count, 1); k++) {  // 使う塗りだけ（確認表示は塗り1）
+	std::vector<uint16_t> table_data;
+	for (int k : plan.draw) {
+		if (!result_view || s.fills[k].mode != ui::kFillGradient) continue;
+		if (table_data.empty()) table_data.resize(static_cast<size_t>(kTableN) * kTableRows * 4, 0);
+		if (s.fills[k].mapping != ui::kMapFit && sec_table.sec.empty()) {
+			build_sec_table(sec_of_t, c.packed.scale, kTableN, sec_table);
+			for (int i = 0; i < kTableN; i++) {
+				uint16_t* p = &table_data[static_cast<size_t>(i) * 4];
+				split_half(sec_table.sec[static_cast<size_t>(i)] / sec_table.sec_scale, p[0], p[1]);
+				p[3] = float_to_half(1.0f);
+			}
+		}
 		std::vector<float> grad;
 		build_gradient_lut(s.fills[k].gradient, kGradN, grad);
 		for (int i = 0; i < kTableN; i++) {
@@ -897,10 +997,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const LPCWSTR kArrival = L"resource:af2_arrival";
 	const LPCWSTR kTable = L"resource:af2_table";
 	const LPCWSTR kGeom = L"resource:af2_geom";
-	const LPCWSTR kLayer = L"resource:af2_layer";
 	const LPCWSTR kFillLayer = L"resource:af2_fill_layer";
-	const LPCWSTR kTmp = L"resource:af2_tmp";
-	const LPCWSTR kAcc[2] = { L"resource:af2_acc0", L"resource:af2_acc1" };
+	const LPCWSTR kNone = L"resource:af2_none";	 // 使わない所に渡す1×1の透明
+	const LPCWSTR kWork[4] = { L"resource:af2_work0", L"resource:af2_work1", L"resource:af2_work2", L"resource:af2_work3" };
 	std::vector<LPCWSTR> made;
 	auto release_all = [&]() {
 		for (LPCWSTR r : made) v->release_image_resource(r);
@@ -919,9 +1018,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
 		return false;
 	}
-	static const uint16_t kNoGeom[4] = { 0, 0, 0, 0 };	 // 形の距離を使わないときの1×1
+	static const uint16_t kClear[4] = { 0, 0, 0, 0 };
 	// 確認表示では中身を入れ替えて送る
-	const uint16_t* arrival_data = c.packed.data.data();
 	std::vector<uint16_t> swapped;
 	const size_t n_px = static_cast<size_t>(w) * h;
 	if (s.view == ui::kViewSpeedMap) {
@@ -929,7 +1027,6 @@ bool render(FILTER_PROC_VIDEO* v) {
 		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
 		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 2] = c.field.map_half.empty() ? one : c.field.map_half[i];
-		arrival_data = swapped.data();
 	} else if (s.view == ui::kViewBorders && c.field.shape_half.size() == n_px) {
 		// R = 形、G = 橋
 		swapped = c.packed.data;
@@ -937,20 +1034,35 @@ bool render(FILTER_PROC_VIDEO* v) {
 			swapped[i * 4 + 0] = c.field.shape_half[i];
 			swapped[i * 4 + 1] = c.field.bridge_half[i];
 		}
-		arrival_data = swapped.data();
 	} else if (s.view == ui::kViewResult && s.composite == ui::kCompositeSpeedMap) {
 		// 速度マップに重ねるときは A に速度マップを入れる（A は始点の表示にしか使わないため）
 		swapped = c.packed.data;
 		const uint16_t one = float_to_half(1.0f);
 		for (size_t i = 0; i < n_px; i++) swapped[i * 4 + 3] = c.field.map_half.empty() ? one : c.field.map_half[i];
-		arrival_data = swapped.data();
 	}
-	if (!upload(kArrival, arrival_data, w, h) || !upload(kTable, table_data.data(), kTableN, kTableRows) ||
-		!(c.geom_half.size() == n_px * 4 ? upload(kGeom, c.geom_half.data(), w, h) : upload(kGeom, kNoGeom, 1, 1))) {
+	// T と形は、同じ物なら GPU に置いた物を使う（gpu_cache.h）
+	auto upload_cached = [&](LPCWSTR name, const std::vector<uint16_t>& data, gpu::CachedTexture& cache) {
+		if (!gpu::send_cached(v, name, data, w, h, cache)) return false;
+		made.push_back(name);
+		return true;
+	};
+	// 何も塗らないとき（始まる前、オブジェクト毎の遅延で待っている物）は、T も形も読まない
+	const bool need_arrival = !result_view || !plan.draw.empty() || draw_line || s.composite == ui::kCompositeSpeedMap;
+	const bool has_geom = need_arrival && c.geom_half.size() == n_px * 4;
+	const LPCWSTR arrival_res = need_arrival ? kArrival : kNone;
+	const LPCWSTR table_res = table_data.empty() ? kNone : kTable;
+	const LPCWSTR geom_res = has_geom ? kGeom : kNone;
+	stage_end(kStagePlan);
+	if (!upload(kNone, kClear, 1, 1) ||
+		(need_arrival && !(swapped.empty() ? upload_cached(kArrival, c.packed.data, c.packed_gpu) : upload(kArrival, swapped.data(), w, h))) ||
+		(!table_data.empty() && !upload(kTable, table_data.data(), kTableN, kTableRows)) ||
+		(has_geom && !upload_cached(kGeom, c.geom_half, c.geom_gpu))) {
 		log::warn(L"[AutoFill2] 描画：T・表・形の送信に失敗");
 		release_all();
 		return false;
 	}
+
+	stage_end(kStageSend);
 
 	// render_ps.hlsl の cbuffer と同じ並び（16バイトずつ）
 	struct RenderParams {
@@ -977,16 +1089,15 @@ bool render(FILTER_PROC_VIDEO* v) {
 		RenderParams rp{};
 		rp.t_now = static_cast<float>(t_now);
 		rp.t_scale = c.packed.scale;
-		rp.t_vis_max = c.visible_t_max;
+		rp.t_vis_max = c.visible.t_max;
 		rp.view = view;
 		rp.antialias = s.antialias ? 1 : 0;
 		rp.fill_mode = f.mode;
 		rp.mapping = f.mapping;
-		const auto bands = make_bands(now_sec, f.start, f.end, f.repeat, f.duration, t_of_sec);
-		rp.band_count = static_cast<int>(bands.size());
-		for (size_t i = 0; i < bands.size(); i++) {
-			rp.bands[i][0] = bands[i].t_start;
-			rp.bands[i][1] = bands[i].t_end;
+		rp.band_count = static_cast<int>(bands[k].size());
+		for (size_t i = 0; i < bands[k].size(); i++) {
+			rp.bands[i][0] = bands[k][i].t_start;
+			rp.bands[i][1] = bands[k][i].t_end;
 		}
 		rp.color[0] = f.color.r / 255.0f;
 		rp.color[1] = f.color.g / 255.0f;
@@ -995,7 +1106,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.now_sec = static_cast<float>(now_sec);
 		rp.duration = static_cast<float>(f.duration);
 		rp.sec_scale = sec_table.sec_scale;
-		rp.t_min = c.visible_t_min;
+		rp.t_min = c.visible.t_min;
 		rp.edge_blur = static_cast<float>(s.edge_blur);
 		rp.table_n = kTableN;
 		rp.grad_n = kGradN;
@@ -1018,68 +1129,54 @@ bool render(FILTER_PROC_VIDEO* v) {
 		return rp;
 	};
 	// 塗り方「レイヤー」の画像（S9）。使わない塗りと読めないときは1×1の透明
-	static const uint16_t kClear[4] = { 0, 0, 0, 0 };
 	bool fill_layer_made = false;
-	auto prepare_fill_layer = [&](int k) {
-		if (fill_layer_made) {
-			v->release_image_resource(kFillLayer);
-			fill_layer_made = false;
-		}
+	auto fill_layer_of = [&](int k) -> LPCWSTR {
 		const auto& f = s.fills[k];
-		bool ok = false;
-		if (f.mode == ui::kFillLayer && f.layer > 0) {
-			wchar_t name[32];
-			std::swprintf(name, 32, L"layer:%d", f.layer - 1);	// 0始まり（docs/05 #12）
-			ok = v->copy_image_resource(kFillLayer, name);
-			const int state = ok ? 1 : 0;
-			if (d->last_fill_layer[k] != f.layer || d->last_fill_layer_state[k] != state) {
-				d->last_fill_layer[k] = f.layer;
-				d->last_fill_layer_state[k] = state;
-				if (ok) log::info(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読んだ", k + 1, f.layer, name);
-				else log::warn(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読めない", k + 1, f.layer, name);
-			}
+		if (f.mode != ui::kFillLayer || f.layer <= 0) return kNone;
+		if (fill_layer_made) v->release_image_resource(kFillLayer);
+		wchar_t name[32];
+		std::swprintf(name, 32, L"layer:%d", f.layer - 1);	// 0始まり（docs/05 #12）
+		fill_layer_made = v->copy_image_resource(kFillLayer, name);
+		const int state = fill_layer_made ? 1 : 0;
+		if (d->last_fill_layer[k] != f.layer || d->last_fill_layer_state[k] != state) {
+			d->last_fill_layer[k] = f.layer;
+			d->last_fill_layer_state[k] = state;
+			if (fill_layer_made) log::info(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読んだ", k + 1, f.layer, name);
+			else log::warn(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読めない", k + 1, f.layer, name);
 		}
-		if (!ok) ok = v->set_image_resource_data(kFillLayer, kClear, 1, 1, 8, INPUT_PIXEL_FORMAT::HF64);
-		fill_layer_made = ok;
-		return ok;
+		return fill_layer_made ? kFillLayer : kNone;
 	};
-	LPCWSTR render_res[] = { kSrc, kArrival, kTable, kGeom, kFillLayer };
 	auto run = [&](const BYTE* code, int size, LPCWSTR target, LPCWSTR* res, int n, void* params, int params_size, const wchar_t* what) {
 		const bool ok = v->exec_pixelshader_data(code, size, target, res, n, params, params_size, nullptr, nullptr);
 		if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗（%ls）", what);
 		return ok;
 	};
+	auto render_fill = [&](RenderParams& rp, LPCWSTR layer, LPCWSTR target, const wchar_t* what) {
+		LPCWSTR res[] = { kSrc, arrival_res, table_res, geom_res, layer };
+		return run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), target, res, 5, &rp, static_cast<int>(sizeof(rp)), what);
+	};
 
 	// 確認表示：塗り1の設定で1回だけ描く
-	if (s.view != ui::kViewResult) {
+	if (!result_view) {
 		const int view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 4;
 		RenderParams rp = render_params(0, view);
-		const bool ok = prepare_fill_layer(0) &&
-						run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), L"object", render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"確認表示");
-		if (fill_layer_made) v->release_image_resource(kFillLayer);
+		const bool ok = render_fill(rp, kNone, L"object", L"確認表示");
 		release_all();
 		return ok;
 	}
 
-	// 順序の小さい方から（同じなら塗りの番号順）
-	// t が0以下（1フレーム目、進行度0%、オブジェクト毎の遅延で始まる前）は何も塗らない。
-	// 始点の半径の中は T = 0 なので、そのままだと1フレーム目に点が出てしまう
-	const bool before_start = t_now <= 0.0;
-	std::vector<int> order;
-	for (int k = 0; k < s.fill_count && !before_start; k++) order.push_back(k);
-	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.fills[a].order < s.fills[b].order; });
-
-	// 作業用の画像は、塗るときだけ作る（ぼかし用は、ぼかす塗りがあるときだけ）
-	bool any_blur = false;
-	for (int k : order) any_blur = any_blur || s.fills[k].blur > 0.0;
-	// 先端の縁取り（S10）：塗りがあり、まだ全部埋まっていないときだけ
-	const bool draw_line = !order.empty() && s.line_width > 0.0 && s.line_opacity > 0.0 && t_now < ProgressTimeline::kFull * 0.5;
-	any_blur = any_blur || (draw_line && s.line_glow > 0.0);
-	if (!order.empty() && (!copy_object(kLayer) || (any_blur && !copy_object(kTmp)) || !copy_object(kAcc[0]) || !copy_object(kAcc[1]))) {
-		log::warn(L"[AutoFill2] 描画：作業用の画像を作れない");
-		release_all();
-		return false;
-	}
+	// 作業用の画像。使うときに作る（1つ目の塗りだけなら1枚、重ねるときは3枚、ぼかすときは1枚足す）。
+	// どれもシェーダーで全部の画素を書くので、最初の中身はいらない
+	constexpr int kBlurWork = 3;
+	bool work_made[4] = {};
+	auto work = [&](int i) -> LPCWSTR {
+		if (!work_made[i]) {
+			v->create_image_resource(kWork[i], nullptr, w, h);
+			made.push_back(kWork[i]);
+			work_made[i] = true;
+		}
+		return kWork[i];
+	};
 	struct BlurParams {
 		int dir[2];
 		float sigma, stride;
@@ -1092,35 +1189,47 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int first, unused;
 	};
 	static_assert(sizeof(CompositeParams) == 16, "constant buffer size");
-	bool ok = true;
-	int cur = 0;  // 今の重ねが入っている kAcc の番号
-	bool first = true;
-	for (int k : order) {
-		const auto& f = s.fills[k];
-		RenderParams rp = render_params(k, 0);
-		ok = ok && prepare_fill_layer(k) &&
-			 run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"塗り");
-		if (ok && f.blur > 0.0) {
-			// 半径 = ぼかし（3σ）。大きいときは片側64個に間引く
-			BlurParams bp{};
-			bp.sigma = static_cast<float>(f.blur / 3.0);
-			bp.taps = std::clamp(static_cast<int>(std::ceil(f.blur)), 1, 64);
-			bp.stride = static_cast<float>(f.blur / bp.taps);
-			bp.keep_shape = f.keep_shape ? 1 : 0;
-			LPCWSTR r0[] = { kLayer, kSrc };
-			bp.dir[0] = 1;
-			bp.dir[1] = 0;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, r0, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（横）");
-			LPCWSTR r1[] = { kTmp, kSrc };
-			bp.dir[0] = 0;
-			bp.dir[1] = 1;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, r1, 2, &bp, static_cast<int>(sizeof(bp)), L"ぼかし（縦）");
+	// 半径 = ぼかし（3σ）。大きいときは片側64個に間引く。image を横・縦の順にぼかす
+	auto blur_image = [&](LPCWSTR image, double radius, bool keep_shape, const wchar_t* what) {
+		BlurParams bp{};
+		bp.sigma = static_cast<float>(radius / 3.0);
+		bp.taps = std::clamp(static_cast<int>(std::ceil(radius)), 1, 64);
+		bp.stride = static_cast<float>(radius / bp.taps);
+		bp.keep_shape = keep_shape ? 1 : 0;
+		LPCWSTR r0[] = { image, kSrc };
+		bp.dir[0] = 1;
+		bp.dir[1] = 0;
+		if (!run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), work(kBlurWork), r0, 2, &bp, static_cast<int>(sizeof(bp)), what)) return false;
+		LPCWSTR r1[] = { work(kBlurWork), kSrc };
+		bp.dir[0] = 0;
+		bp.dir[1] = 1;
+		return run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), image, r1, 2, &bp, static_cast<int>(sizeof(bp)), what);
+	};
+	int acc = -1;  // 今までの重ねが入っている作業用の画像（−1 = まだ何も無い）
+	auto free_work = [&](int other) {	 // acc でも other でもない物
+		for (int i = 0;; i++)
+			if (i != acc && i != other) return i;
+	};
+	// 作業用の画像 layer を今までの重ねに足す
+	auto add_layer = [&](int layer, int mode, double opacity, const wchar_t* what) {
+		if (acc < 0 && opacity >= 1.0) {
+			acc = layer;	 // 下が何も無く、不透明度100%なら、合成の結果は同じ絵（plan が下の無いシルエット・ステンシルを外している）
+			return true;
 		}
-		CompositeParams cp{ f.blend, static_cast<float>(f.opacity), first ? 1 : 0, 0 };
-		LPCWSTR r2[] = { kAcc[cur], kLayer };
-		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"合成");
-		cur = 1 - cur;
-		first = false;
+		const int target = free_work(layer);
+		CompositeParams cp{ mode, static_cast<float>(opacity), acc < 0 ? 1 : 0, 0 };
+		LPCWSTR res[] = { acc < 0 ? kNone : kWork[acc], kWork[layer] };
+		const bool done = run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), work(target), res, 2, &cp, static_cast<int>(sizeof(cp)), what);
+		acc = target;
+		return done;
+	};
+	bool ok = true;
+	for (int k : plan.draw) {
+		const auto& f = s.fills[k];
+		const int layer = free_work(-1);
+		RenderParams rp = render_params(k, 0);
+		ok = render_fill(rp, fill_layer_of(k), work(layer), L"塗り") && (f.blur <= 0.0 || blur_image(kWork[layer], f.blur, f.keep_shape, L"ぼかし")) &&
+			 add_layer(layer, f.blend, f.opacity, L"合成");
 		if (!ok) break;
 	}
 	if (ok && draw_line) {
@@ -1132,52 +1241,34 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.color[2] = s.line_color.b / 255.0f;
 		rp.color[3] = s.line_color.a / 255.0f;
 		rp.band_count = 1;
-		rp.bands[0][0] = static_cast<float>(t_now);
-		rp.bands[0][1] = -1e30f;
+		rp.bands[0][0] = line_band[0].t_start;
+		rp.bands[0][1] = line_band[0].t_end;
 		rp.grow = 0.0f;
 		rp.displace = 0.0f;
 		rp.keep_shape = 1;
 		rp.tip_width = 0.0f;
 		rp.line_width = static_cast<float>(s.line_width);
-		ok = prepare_fill_layer(0) &&
-			 run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"縁取り");
-		CompositeParams cp{ ui::kBlendNormal, static_cast<float>(s.line_opacity), 0, 0 };
-		LPCWSTR r2[] = { kAcc[cur], kLayer };
-		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"縁取り");
-		cur = 1 - cur;
+		const int layer = free_work(-1);
+		ok = render_fill(rp, kNone, work(layer), L"縁取り") && add_layer(layer, ui::kBlendNormal, s.line_opacity, L"縁取り");
 		if (ok && s.line_glow > 0.0) {
-			BlurParams bp{};
-			bp.sigma = static_cast<float>(s.line_glow / 3.0);
-			bp.taps = std::clamp(static_cast<int>(std::ceil(s.line_glow)), 1, 64);
-			bp.stride = static_cast<float>(s.line_glow / bp.taps);
-			bp.keep_shape = 0;
-			LPCWSTR b0[] = { kLayer, kSrc };
-			bp.dir[0] = 1;
-			bp.dir[1] = 0;
-			ok = run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, b0, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（横）");
-			LPCWSTR b1[] = { kTmp, kSrc };
-			bp.dir[0] = 0;
-			bp.dir[1] = 1;
-			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, b1, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（縦）");
-			CompositeParams gp{ ui::kBlendAdd, static_cast<float>(s.line_opacity), 0, 0 };
-			LPCWSTR g2[] = { kAcc[cur], kLayer };
-			ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], g2, 2, &gp, static_cast<int>(sizeof(gp)), L"縁取りの光");
-			cur = 1 - cur;
+			// 線の絵が今の重ねそのもの（塗りが無い）なら、ぼかすと線まで消えるので描き直す
+			const int glow = acc == layer ? free_work(-1) : layer;
+			if (glow != layer) ok = render_fill(rp, kNone, work(glow), L"縁取り");
+			ok = ok && blur_image(kWork[glow], s.line_glow, false, L"縁取りの光") && add_layer(glow, ui::kBlendAdd, s.line_opacity, L"縁取りの光");
 		}
 	}
-	if (fill_layer_made) {
-		v->release_image_resource(kFillLayer);
-		fill_layer_made = false;
-	}
+	if (fill_layer_made) v->release_image_resource(kFillLayer);
 	struct FinalParams {
 		int composite, has_fill, preview;
 		float max_grow;
 		int output, unused[3];
-	} fp{ s.composite, ok && !order.empty() ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow), s.output, { 0, 0, 0 } };
+	} fp{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow), s.output, { 0, 0, 0 } };
 	static_assert(sizeof(FinalParams) == 32, "constant buffer size");
-	LPCWSTR r3[] = { order.empty() ? kSrc : kAcc[cur], kSrc, kArrival, kGeom };  // 塗りが無ければ t0 は読まない
+	LPCWSTR r3[] = { acc < 0 ? kNone : kWork[acc], kSrc, arrival_res, geom_res };  // 塗りが無ければ t0 は読まない
 	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
 	release_all();
+	stage_end(kStageDraw);
+	g_frame_stats.add(stage_ms, static_cast<int>(plan.draw.size()), s.fill_count);
 	return ok && ok2;
 }
 

@@ -1,10 +1,12 @@
 #include "core/arrival.h"
 
 #include "core/distance.h"
+#include "core/parallel.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 namespace af2 {
 
@@ -124,6 +126,43 @@ float visible_t_min(const ImageF& alpha, const ImageF& t) {
 		if (alpha.pixels[i] > 0.0f && t.pixels[i] != kNever) m = std::min(m, t.pixels[i]);
 	}
 	return m == kNever ? 0.0f : m;
+}
+
+VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& speed, int threads) {
+	const size_t n = std::min({ t.pixels.size(), alpha.pixels.size(), speed.pixels.size() });
+	const size_t w = static_cast<size_t>(std::max(t.width, 0));
+	float t_min = kNever, t_max = 0.0f, f_min = 1.0f;
+	bool all = true, any = false;
+	std::mutex mutex;
+	parallel_for(t.height, threads, [&](int y0, int y1) {
+		float lo = kNever, hi = 0.0f, f = 1.0f;
+		bool ok = true, seen = false;
+		const size_t end = std::min(n, static_cast<size_t>(y1) * w);
+		for (size_t i = static_cast<size_t>(y0) * w; i < end; i++) {
+			if (!(alpha.pixels[i] > 0.0f)) continue;
+			seen = true;
+			const float v = t.pixels[i];
+			if (v == kNever) {
+				ok = false;
+				continue;
+			}
+			lo = std::min(lo, v);
+			hi = std::max(hi, v);
+			f = std::min(f, speed.pixels[i]);
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		t_min = std::min(t_min, lo);
+		t_max = std::max(t_max, hi);
+		f_min = std::min(f_min, f);
+		all = all && ok;
+		any = any || seen;
+	});
+	VisibleRange r;
+	r.t_min = t_min == kNever ? 0.0f : t_min;
+	r.t_max = t_max;
+	r.f_min = f_min;
+	r.all_reached = any && all;
+	return r;
 }
 
 } // namespace af2

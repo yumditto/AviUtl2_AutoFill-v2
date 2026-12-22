@@ -372,7 +372,7 @@ int cmd_arrival_s9(int argc, char** argv) {
 		f.pixels[i] = af2::half_to_float(out.packed.data[i * 4 + 2]);
 		strength.pixels[i] = af2::half_to_float(out.packed.data[i * 4 + 3]) - 1.0f;
 	}
-	std::printf("%dx%d %s 届いた %d px、見えている所の T の最大 %.1f\n", img.width, img.height, mode.c_str(), out.fmm.known, out.visible_t_max);
+	std::printf("%dx%d %s 届いた %d px、見えている所の T の最大 %.1f\n", img.width, img.height, mode.c_str(), out.fmm.known, out.visible.t_max);
 	return write_outputs(img, in.alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
 }
 
