@@ -10,9 +10,14 @@
 - 1つの画像のまま、文字や部品ごとに順番に始められる
 - 塗りを5つまで重ねられる
 - 先端の光、網点、縁取り、ゆがみ、水彩、液体（透明度と屈折）
-- プリセット24種類
+- 手描き（クレヨン）、かけら、しぶき・火花・紙ふぶき
+- 点を動かすと、通った跡から塗りが広がる
+- ロゴからロゴへ、塗りで切りかえる
+- プリセット31種類
 
 ![プリセットの一覧](https://raw.githubusercontent.com/yumditto/AviUtl2_AutoFill-v2/main/docs/images/presets.png)
+
+![手描き・かけら・粒・絵の切りかえ](https://raw.githubusercontent.com/yumditto/AviUtl2_AutoFill-v2/main/docs/images/extras.png)
 
 ## 使い方
 
