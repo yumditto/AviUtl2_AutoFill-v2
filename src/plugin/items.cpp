@@ -70,6 +70,11 @@ FILTER_ITEM_SELECT::ITEM g_blend_list[] = { { L"通常", kBlendNormal },
 											{ L"シルエット", kBlendSilhouette },
 											{ L"ステンシル", kBlendStencil },
 											{ nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_front_list[] = { { L"いちばん前", kFrontNow }, { L"全部の塗り", kFrontAll }, { L"塗り1", kFrontFill1 }, { L"塗り2", kFrontFill1 + 1 },
+											{ L"塗り3", kFrontFill1 + 2 }, { L"塗り4", kFrontFill1 + 3 }, { L"塗り5", kFrontFill1 + 4 }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_tint_list[] = { { L"選んだ色", kTintColor }, { L"塗りの色", kTintFill }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_streak_list[] = { { L"2", 1 }, { L"4", 2 }, { L"6", 3 }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_back_list[] = { { L"後ろの画面", kBackScreen }, { L"透かすだけ", kBackNone }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_composite_list[] = {
 	{ L"なし", kCompositeNone }, { L"元画像", kCompositeInput }, { L"速度マップ", kCompositeSpeedMap }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_resolution_list[] = { { L"1/2", kResHalf }, { L"等倍", kResFull }, { L"2倍", kResDouble }, { nullptr, 0 } };
@@ -363,8 +368,9 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
-	// かたまりごと（S12）：1枚の画像の中の離れた形を、順番に始める
-	b.add<FILTER_ITEM_GROUP>(L"かたまりごと", false);
+	// 分割ディレイ（S12）：1枚の画像の中の離れた形（かたまり）を、順番に始める。
+	// 項目の内部の名前は「かたまり::」のまま（保存したプロジェクトの値を残すため）
+	b.add<FILTER_ITEM_GROUP>(L"分割ディレイ", false);
 	it.parts_on = b.add<FILTER_ITEM_CHECK>(L"かたまり::オン", false);
 	it.part_delay = b.track(L"かたまり::遅延", 0.1, 0.0, 10.0, 0.01);
 	it.part_order = b.add<FILTER_ITEM_SELECT>(L"かたまり::順番", kPartLeft, g_part_order_list);
@@ -485,7 +491,7 @@ State* build() {
 		LPCWSTR tile = n(L"並べる");
 		f.tile = b.add<FILTER_ITEM_CHECK>(tile, false);
 		f.duration = b.track(n(L"持続時間"), 1.0, 0.01, 100.0, 0.01);
-		f.start = b.track(n(L"開始"), 10.0 * (k - 1), 0.0, 1000.0, 0.1);	// 塗り1は0、2は10、3は20…（実機の要望）
+		f.start = b.track(n(L"開始"), 15.0 * (k - 1), 0.0, 1000.0, 0.1);	// 塗り1は0、2は15、3は30…（実機の要望）
 		f.end = b.track(n(L"終了"), 0.0, 0.0, 1000.0, 0.1, L"なし");
 		f.repeat = b.track(n(L"繰り返し"), 1.0, 1.0, 50.0, 1.0);
 		f.grow = b.track(n(L"拡大縮小"), 0.0, -200.0, 200.0, 0.1);
@@ -493,7 +499,7 @@ State* build() {
 		f.displace = b.track(n(L"ディスプレイス"), 0.0, 0.0, 500.0, 0.1);
 		f.displace_size = b.track(n(L"大きさ"), 50.0, 1.0, 2000.0, 0.1);
 		f.seed = b.track(n(L"シード"), 0.0, 0.0, kSeedMax, 1.0);
-		f.keep_shape = b.add<FILTER_ITEM_CHECK>(n(L"形を保つ"), false);
+		f.keep_shape = b.add<FILTER_ITEM_CHECK>(n(L"形を保つ"), true);  // 初めからオン（実機の要望）
 		f.order = b.add<FILTER_ITEM_SELECT>(n(L"順序"), k, g_count_list);
 		f.blend = b.add<FILTER_ITEM_SELECT>(n(L"合成"), kBlendNormal, g_blend_list);
 		f.opacity = b.track(n(L"不透明度"), 100.0, 0.0, 100.0, 0.1);
@@ -505,6 +511,30 @@ State* build() {
 		b.hide(tile, mode, Op::NOT_EQUAL, kFillLayer);
 		if (k >= 2) b.hide_after(sep, L"塗りの数", Op::LESS, k);
 	}
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端の光（S13）：先端の芯を光らせ、周りに光をにじませる
+	b.add<FILTER_ITEM_GROUP>(L"先端の光", false);
+	it.light_amount = b.track(L"光::強さ", 0.0, 0.0, 500.0, 0.1, L"なし");
+	it.light_front = b.add<FILTER_ITEM_SELECT>(L"光::光る先端", kFrontNow, g_front_list);
+	it.light_core = b.add<FILTER_ITEM_COLOR>(L"光::芯の色", 0, PIXEL_RGBA(255, 255, 255, 255));
+	it.light_tint = b.add<FILTER_ITEM_SELECT>(L"光::光の色の種類", kTintColor, g_tint_list);
+	it.light_color = b.add<FILTER_ITEM_COLOR>(L"光::光の色", 0, PIXEL_RGBA(64, 160, 255, 255));
+	it.light_width = b.track(L"光::太さ", 3.0, 0.5, 200.0, 0.1);
+	it.light_tail = b.track(L"光::尾の長さ", 40.0, 1.0, 2000.0, 0.1);
+	it.light_spread = b.track(L"光::広がり", 40.0, 2.0, 500.0, 0.1);
+	it.light_spill = b.track(L"光::はみ出し", 100.0, 0.0, 100.0, 0.1);
+	it.light_spark = b.track(L"光::きらめき", 30.0, 0.0, 100.0, 0.1, L"なし");
+	it.light_spark_size = b.track(L"光::きらめきの大きさ", 12.0, 2.0, 500.0, 0.1);
+	it.light_spark_speed = b.track(L"光::きらめきの速さ", 1.0, 0.0, 100.0, 0.01);
+	it.light_streak = b.track(L"光::筋の強さ", 0.0, 0.0, 200.0, 0.1, L"なし");
+	it.light_streak_length = b.track(L"光::筋の長さ", 80.0, 4.0, 1000.0, 0.1);
+	it.light_streak_angle = b.track(L"光::筋の向き", 0.0, -kAngleRange, kAngleRange, 0.1);
+	it.light_streak_lines = b.add<FILTER_ITEM_SELECT>(L"光::筋の数", 1, g_streak_list);
+	it.light_seed = b.track(L"光::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.hide(L"光::光の色", L"光::光の色の種類", Op::NOT_EQUAL, kTintColor);
 
 	b.reset_button();
 
@@ -562,12 +592,15 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
-	// 液体のつや（S12）：先端と縁を丸く盛り上げ、光を当てる
-	b.add<FILTER_ITEM_GROUP>(L"液体のつや", false);
+	// 液体（S12・S13）：先端と縁を丸く盛り上げ、光を当てる。透かして、後ろの絵を曲げる。項目の内部の名前は「つや::」のまま
+	b.add<FILTER_ITEM_GROUP>(L"液体", false);
 	it.gloss_amount = b.track(L"つや::強さ", 0.0, 0.0, 100.0, 0.1, L"なし");
 	it.gloss_round = b.track(L"つや::丸み", 13.0, 1.0, 200.0, 0.1);
 	it.gloss_angle = b.track(L"つや::光の向き", -127.0, -kAngleRange, kAngleRange, 0.1);
 	it.gloss_shine = b.track(L"つや::光沢", 95.0, 0.0, 200.0, 0.1);
+	it.gloss_clear = b.track(L"つや::透明度", 0.0, 0.0, 100.0, 0.1);
+	it.gloss_refract = b.track(L"つや::屈折", 0.0, -500.0, 500.0, 0.1, L"なし");
+	it.gloss_back = b.add<FILTER_ITEM_SELECT>(L"つや::透ける物", kBackScreen, g_back_list);
 
 	b.reset_button();
 

@@ -32,7 +32,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 	const int h = video->object->height;
 
 	if (w > 0 && h > 0) {
-		FillMargin fills[ui::kMaxFills + 1];
+		FillMargin fills[ui::kMaxFills + 2];
 		const int n = std::clamp(ui.fill_count->value, 1, ui::kMaxFills);
 		for (int k = 0; k < n; k++) {
 			const auto& f = ui.fill[k];
@@ -42,6 +42,11 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		// 先端の縁取りの光（S10）は形の外にも広がる
 		int n_margin = n;
 		if (ui.line_width->value > 0.0 && ui.line_glow->value > 0.0) fills[n_margin++] = FillMargin{ 0.0, ui.line_glow->value, 0.0 };
+		// 先端の光（S13）のにじみと筋も、形の外に出す分だけ広げる
+		if (ui.light_amount->value > 0.0 && ui.light_spill->value > 0.0) {
+			const double streak = ui.light_streak->value > 0.0 ? ui.light_streak_length->value : 0.0;
+			fills[n_margin++] = FillMargin{ 0.0, std::max(ui.light_spread->value, streak), 0.0 };
+		}
 		// 先端のゆがみ（S12）は、塗りの上からさらにずらす
 		const double spread = ui.edge_blur->value + std::max(ui.warp_amount->value, 0.0);
 		const int margin = compute_margin(fills, n_margin, spread, video->object->is_filter_object());
