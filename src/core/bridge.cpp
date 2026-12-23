@@ -41,8 +41,9 @@ struct UnionFind {
 	}
 };
 
-// 8近傍でつながった形に番号をつける（形でない所は −1）。戻り値は形の数
-// 番号は、上の行から左から見て最初に出てきた順。横に続く所を1つの帯として、上の行の帯とつなぐ
+} // namespace
+
+// 横に続く所を1つの帯として、上の行の帯とつなぐ
 int label_components(const Image<uint8_t>& mask, std::vector<int32_t>& label) {
 	const int w = mask.width, h = mask.height;
 	struct Run {
@@ -82,8 +83,6 @@ int label_components(const Image<uint8_t>& mask, std::vector<int32_t>& label) {
 	}
 	return count;
 }
-
-} // namespace
 
 void expand_border(ImageF& alpha, double px, int threads) {
 	if (alpha.empty() || std::abs(px) < 1e-6) return;

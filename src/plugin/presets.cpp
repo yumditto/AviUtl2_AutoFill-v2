@@ -58,6 +58,34 @@ Look loop(int mode, double period) {
 	return l;
 }
 
+Look warp(double amount, double width, double size) {
+	Look l;
+	l.warp_amount = amount;
+	l.warp_width = width;
+	l.warp_size = size;
+	return l;
+}
+Look water(double amount, double bleed, double pool) {
+	Look l;
+	l.water_amount = amount;
+	l.water_bleed = bleed;
+	l.water_pool = pool;
+	return l;
+}
+// 液体：先端がゆっくりゆれて、丸く光る
+Look liquid(double round) {
+	Look l;
+	l.gloss_amount = 100.0;
+	l.gloss_round = round;
+	l.wobble_amount = 5.0;
+	l.wobble_size = 45.0;
+	l.wobble_speed = 1.2;
+	l.warp_amount = 6.0;
+	l.warp_width = 60.0;
+	l.warp_size = 40.0;
+	return l;
+}
+
 // 値はテスト画像（文字・図形）を見て自作。帯の幅は持続時間に対する %
 const Preset kPresets[] = {
 	{ L"（選んでください）", 0, 0.0, {}, {} },
@@ -74,6 +102,9 @@ const Preset kPresets[] = {
 	  { original(), [] { Fill f = color(0xffffff, 0.5, 0.0, 60.0); f.blur = 3.0; f.blend = kBlendAdd; return f; }() }, outline(4.0, 100.0) },
 	{ L"出現：縁取り", 1, 0.0, { original() }, line(4.0, 0xff9020, 0.0) },
 	{ L"出現：光る縁取り", 1, 0.0, { original() }, line(3.0, 0x40d0ff, 12.0) },
+	{ L"出現：ゆがみ", 1, 0.0, { original() }, warp(24.0, 120.0, 30.0) },
+	{ L"出現：水彩", 1, 0.0, { original() }, water(100.0, 8.0, 8.0) },
+	{ L"出現：液体", 1, 0.0, { original() }, liquid(13.0) },
 	// 波
 	{ L"波：1本", 2, 0.0, { original(), color(0x40c0ff, 1.0, 0.0, 25.0) }, {} },
 	{ L"波：3本", 2, 0.0, { original(), [] { Fill f = color(0x40c0ff, 0.6, 0.0, 30.0); f.repeat = 3; return f; }() }, {} },

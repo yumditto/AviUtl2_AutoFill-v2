@@ -17,7 +17,12 @@ namespace {
 using Op = FILTER_ITEM_HIDE_RULE::OPERATOR;
 
 // 選択肢（FILTER_ITEM_SELECT は非constのポインタを取るので静的な配列にする）
-FILTER_ITEM_SELECT::ITEM g_drive_list[] = { { L"速度", kDriveSpeed }, { L"進行度", kDriveProgress }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_drive_list[] = { { L"速度", kDriveSpeed }, { L"進行度", kDriveProgress }, { L"時間", kDriveTime }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_ease_list[] = {
+	{ L"直線", kEaseLinear }, { L"加速", kEaseIn }, { L"減速", kEaseOut }, { L"加速して減速", kEaseInOut }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_part_order_list[] = {
+	{ L"左から", kPartLeft },	   { L"右から", kPartRight },	  { L"上から", kPartTop },	   { L"下から", kPartBottom },	 { L"中央から", kPartCenter },
+	{ L"外側から", kPartOutside }, { L"大きい順", kPartLarge }, { L"小さい順", kPartSmall }, { L"ランダム", kPartRandom }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_source_list[] = {
 	{ L"点", kSourcePoints }, { L"ノイズ", kSourceNoise }, { L"レイヤー", kSourceLayer },
 	{ L"辺", kSourceEdge },	  { L"明るさ", kSourceBrightness }, { nullptr, 0 } };
@@ -264,14 +269,20 @@ State* build() {
 	it.drive = b.add<FILTER_ITEM_SELECT>(L"進め方", kDriveSpeed, g_drive_list);
 	it.speed = b.track(L"速度", 500.0, 0.0, 10000.0, 0.1);
 	it.progress = b.track(L"進行度", 0.0, 0.0, 100.0, 0.01);
+	// 進め方「時間」（S12）：画像の大きさに関係なく、この秒数でちょうど埋まる
+	it.ease_duration = b.track(L"かかる時間", 2.0, 0.01, 600.0, 0.01);
+	it.ease_mode = b.add<FILTER_ITEM_SELECT>(L"イージング", kEaseLinear, g_ease_list);
+	it.ease_power = b.track(L"イージング::強さ", 3.0, 1.0, 10.0, 0.01);
 	it.source = b.add<FILTER_ITEM_SELECT>(L"始点", kSourcePoints, g_source_list);
 	it.point_count = b.add<FILTER_ITEM_SELECT>(L"点の数", 1, g_count_list);
 	b.add<FILTER_ITEM_SEPARATOR>(L"点1");
 	b.xy(L"点1::X", L"点1::Y", 0.0, 0.0, &it.point[0].x, &it.point[0].y);
 	it.point[0].radius = b.track(L"点1::半径", 4.0, 0.0, 1000.0, 0.1);
 	it.point[0].delay = b.track(L"点1::遅延", 0.0, 0.0, 100.0, 0.01);
-	b.hide(L"進行度", L"進め方", Op::EQUAL, kDriveSpeed);
-	b.hide(L"速度", L"進め方", Op::EQUAL, kDriveProgress);	// 進行度のときは速度を隠す（実機の要望）
+	b.hide(L"進行度", L"進め方", Op::NOT_EQUAL, kDriveProgress);
+	b.hide(L"速度", L"進め方", Op::NOT_EQUAL, kDriveSpeed);	// 進行度のときは速度を隠す（実機の要望）
+	for (LPCWSTR target : { L"かかる時間", L"イージング", L"イージング::強さ" }) b.hide(target, L"進め方", Op::NOT_EQUAL, kDriveTime);
+	b.hide(L"イージング::強さ", L"イージング", Op::EQUAL, kEaseLinear);
 	b.hide(L"点の数", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::X", L"始点", Op::NOT_EQUAL, kSourcePoints);
 	b.hide(L"点1::Y", L"始点", Op::NOT_EQUAL, kSourcePoints);
@@ -348,6 +359,20 @@ State* build() {
 	it.value_duration = b.track(L"明るさ始点::持続時間", 2.0, 0.0, 100.0, 0.01);
 	it.value_contrast = b.track(L"明るさ始点::コントラスト", 100.0, 0.0, 1000.0, 0.1);
 	it.value_invert = b.add<FILTER_ITEM_CHECK>(L"明るさ始点::暗い所から", false);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// かたまりごと（S12）：1枚の画像の中の離れた形を、順番に始める
+	b.add<FILTER_ITEM_GROUP>(L"かたまりごと", false);
+	it.parts_on = b.add<FILTER_ITEM_CHECK>(L"かたまり::オン", false);
+	it.part_delay = b.track(L"かたまり::遅延", 0.1, 0.0, 10.0, 0.01);
+	it.part_order = b.add<FILTER_ITEM_SELECT>(L"かたまり::順番", kPartLeft, g_part_order_list);
+	it.part_seed = b.track(L"かたまり::シード", 0.0, 0.0, kSeedMax, 1.0);
+	it.part_gap = b.track(L"かたまり::まとめる距離", 0.0, 0.0, 1000.0, 0.1, L"なし");
+	for (LPCWSTR target : { L"かたまり::遅延", L"かたまり::順番", L"かたまり::シード", L"かたまり::まとめる距離" })
+		b.hide(target, L"かたまり::オン", Op::EQUAL, 0);
+	b.hide(L"かたまり::シード", L"かたまり::順番", Op::NOT_EQUAL, kPartRandom);
 
 	b.reset_button();
 
@@ -510,6 +535,39 @@ State* build() {
 	it.line_color = b.add<FILTER_ITEM_COLOR>(L"縁取り::色", FILTER_ITEM_COLOR::FLAG_USE_ALPHA_CHANNEL, PIXEL_RGBA(255, 255, 255, 255));
 	it.line_glow = b.track(L"縁取り::光", 0.0, 0.0, 200.0, 0.1);
 	it.line_opacity = b.track(L"縁取り::不透明度", 100.0, 0.0, 100.0, 0.1);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端のゆがみ（S12）：塗られた直後の絵を波打たせ、先端から「幅」px で落ち着かせる
+	b.add<FILTER_ITEM_GROUP>(L"先端のゆがみ", false);
+	it.warp_amount = b.track(L"ゆがみ::強さ", 0.0, 0.0, 200.0, 0.1, L"なし");
+	it.warp_width = b.track(L"ゆがみ::幅", 120.0, 1.0, 2000.0, 0.1);
+	it.warp_size = b.track(L"ゆがみ::大きさ", 30.0, 1.0, 2000.0, 0.1);
+	it.warp_speed = b.track(L"ゆがみ::速さ", 1.0, 0.0, 100.0, 0.01);
+	it.warp_seed = b.track(L"ゆがみ::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 水彩（S12）：先端と縁に色がたまり、中は薄くなる
+	b.add<FILTER_ITEM_GROUP>(L"水彩のにじみ", false);
+	it.water_amount = b.track(L"水彩::強さ", 0.0, 0.0, 100.0, 0.1, L"なし");
+	it.water_bleed = b.track(L"水彩::にじみ", 8.0, 0.0, 200.0, 0.1);
+	it.water_pool = b.track(L"水彩::たまりの幅", 8.0, 0.5, 200.0, 0.1);
+	it.water_mottle = b.track(L"水彩::むら", 50.0, 0.0, 100.0, 0.1);
+	it.water_size = b.track(L"水彩::大きさ", 40.0, 1.0, 2000.0, 0.1);
+	it.water_seed = b.track(L"水彩::シード", 0.0, 0.0, kSeedMax, 1.0);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 液体のつや（S12）：先端と縁を丸く盛り上げ、光を当てる
+	b.add<FILTER_ITEM_GROUP>(L"液体のつや", false);
+	it.gloss_amount = b.track(L"つや::強さ", 0.0, 0.0, 100.0, 0.1, L"なし");
+	it.gloss_round = b.track(L"つや::丸み", 13.0, 1.0, 200.0, 0.1);
+	it.gloss_angle = b.track(L"つや::光の向き", -127.0, -kAngleRange, kAngleRange, 0.1);
+	it.gloss_shine = b.track(L"つや::光沢", 95.0, 0.0, 200.0, 0.1);
 
 	b.reset_button();
 

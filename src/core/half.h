@@ -61,7 +61,7 @@ inline float half_to_float(uint16_t h) {
 }
 
 // T と F を GPU に渡す形（1ピクセル = 16bit × 4）
-//   R = hi、G = lo × kLoScale、B = F、A = 1 + 始点の強さ（0〜1。確認表示用）
+//   R = hi、G = lo × kLoScale、B = F、A = 1 + 始点の強さ（0〜1。確認表示用）か、かたまりの番号（src/core/parts.h）
 //   T = (hi + G / kLoScale) × scale。届かない所は R = kNeverMark
 // HF64 で送ると乗算済みへの変換はない（実機、docs/05 #17）
 constexpr float kLoScale = 2048.0f;
@@ -75,8 +75,9 @@ struct PackedArrival {
 // threads：並列に使うスレッドの数（結果は同じ）
 // visible：見える所（A > 0）。あれば割る数をその中の T の最大にする（見えない橋の T が大きくても精度が落ちない）。
 //          見えない所の、それより大きい T は、最大の値に丸める
+// part：かたまりの番号（src/core/parts.h）。あれば A に始点の強さの代わりに入れる
 void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr, int threads = 1,
-				  const ImageF* visible = nullptr);
+				  const ImageF* visible = nullptr, const Image<int32_t>* part = nullptr);
 // 1ピクセルを戻す（テスト用。シェーダーと同じ計算）
 float unpack_arrival_t(const PackedArrival& p, size_t pixel);
 

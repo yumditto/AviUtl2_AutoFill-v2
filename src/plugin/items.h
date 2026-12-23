@@ -12,7 +12,13 @@ constexpr int kMaxFills = 5;
 constexpr int kGradientColors = 8;
 
 // 選択肢の値
-enum Drive { kDriveSpeed = 0, kDriveProgress = 1 };
+enum Drive { kDriveSpeed = 0, kDriveProgress = 1, kDriveTime = 2 };
+// core/ease.h の Ease と同じ番号
+enum EaseMode { kEaseLinear = 0, kEaseIn = 1, kEaseOut = 2, kEaseInOut = 3 };
+// core/parts.h の PartOrder と同じ番号
+enum PartOrderUi {
+	kPartLeft = 0, kPartRight, kPartTop, kPartBottom, kPartCenter, kPartOutside, kPartLarge, kPartSmall, kPartRandom
+};
 enum Source { kSourcePoints = 0, kSourceNoise = 1, kSourceLayer = 2, kSourceEdge = 3, kSourceBrightness = 4 };
 enum View { kViewResult = 0, kViewSeeds = 1, kViewSpeedMap = 2, kViewBorders = 3, kViewArrival = 4 };
 // core/color_channel.h の ColorChannel と同じ番号
@@ -80,6 +86,9 @@ struct Items {
 	FILTER_ITEM_SELECT* drive;
 	FILTER_ITEM_TRACK* speed;
 	FILTER_ITEM_TRACK* progress;
+	FILTER_ITEM_TRACK* ease_duration;  // 進め方「時間」（S12）
+	FILTER_ITEM_SELECT* ease_mode;
+	FILTER_ITEM_TRACK* ease_power;
 	FILTER_ITEM_SELECT* source;
 	FILTER_ITEM_SELECT* point_count;
 	PointItems point[kMaxPoints];
@@ -113,6 +122,13 @@ struct Items {
 	FILTER_ITEM_TRACK* value_duration;
 	FILTER_ITEM_TRACK* value_contrast;
 	FILTER_ITEM_CHECK* value_invert;
+	// かたまりごと（S12）
+	FILTER_ITEM_CHECK* parts_on;
+	FILTER_ITEM_TRACK* part_delay;
+	FILTER_ITEM_SELECT* part_order;
+	FILTER_ITEM_TRACK* part_seed;
+	FILTER_ITEM_TRACK* part_gap;
+
 	// 輪郭を先に（S10）
 	FILTER_ITEM_CHECK* outline_first;
 	FILTER_ITEM_TRACK* outline_width;
@@ -179,6 +195,25 @@ struct Items {
 	FILTER_ITEM_TRACK* line_glow;
 	FILTER_ITEM_TRACK* line_opacity;
 
+	// 先端のゆがみ（S12）
+	FILTER_ITEM_TRACK* warp_amount;
+	FILTER_ITEM_TRACK* warp_width;
+	FILTER_ITEM_TRACK* warp_size;
+	FILTER_ITEM_TRACK* warp_speed;
+	FILTER_ITEM_TRACK* warp_seed;
+	// 水彩（S12）
+	FILTER_ITEM_TRACK* water_amount;
+	FILTER_ITEM_TRACK* water_bleed;
+	FILTER_ITEM_TRACK* water_pool;
+	FILTER_ITEM_TRACK* water_mottle;
+	FILTER_ITEM_TRACK* water_size;
+	FILTER_ITEM_TRACK* water_seed;
+	// 液体のつや（S12）
+	FILTER_ITEM_TRACK* gloss_amount;
+	FILTER_ITEM_TRACK* gloss_round;
+	FILTER_ITEM_TRACK* gloss_angle;
+	FILTER_ITEM_TRACK* gloss_shine;
+
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;
 	FILTER_ITEM_TRACK* exposure;
@@ -212,7 +247,7 @@ struct ResetGroup {
 	LPCWSTR name = nullptr;	// グループの名前
 	std::vector<ResetItem> items;
 };
-constexpr int kMaxResetGroups = 20;
+constexpr int kMaxResetGroups = 32;
 // index 番目の「初期値に戻す」ボタンのグループ（無ければ nullptr）
 const ResetGroup* reset_group(int index);
 

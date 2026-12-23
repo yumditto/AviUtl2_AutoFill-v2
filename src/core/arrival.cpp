@@ -82,7 +82,7 @@ ImageF line_walls(const ImageF& alpha, const ImageF& luma, bool dark, double thr
 	return wall;
 }
 
-void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t) {
+void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<int32_t>* part) {
 	// 線のピクセルは、いちばん近い「線でない形のピクセル」と同じ所に属する（線の両側で半分ずつ）。
 	// そのピクセルが塗られたら、距離の分だけ遅れて埋まる（線に沿って先へ伸びていかない）
 	Image<uint8_t> mark(t.width, t.height, 0);
@@ -111,6 +111,7 @@ void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t) {
 				for (int ox = -kNear; ox <= kNear; ox++) {
 					const int nx = x + ox, ny = y + oy;
 					if (!t.inside(nx, ny) || mark.at(nx, ny) == 0) continue;
+					if (part && part->at(nx, ny) != part->pixels[i]) continue;
 					const float tv = t.at(nx, ny);
 					if (tv != kNever) best = std::min(best, tv + static_cast<float>(std::hypot(ox, oy)));
 				}
@@ -163,6 +164,111 @@ VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& s
 	r.f_min = f_min;
 	r.all_reached = any && all;
 	return r;
+}
+
+void settle_faint(const ImageF& alpha, const ImageF& speed, ImageF& t, ImageF& out_speed, bool islands, double max_distance,
+				  const Image<int32_t>* part, int threads) {
+	const int w = t.width, h = t.height;
+	constexpr int kEdge = 2;
+	constexpr float kHaze = 1.0f / 32.0f;	// これより薄い所は、ほとんど見えない
+	constexpr double kHazeEdge = 4.0;
+	struct Fix {
+		size_t i;
+		float t, f;
+	};
+	std::vector<Fix> fixes;
+	std::vector<size_t> alone;	// 届かない薄いピクセル
+	std::vector<size_t> haze;	// ほとんど見えないピクセル
+	std::mutex mutex;
+	auto solid = [&](size_t j) { return alpha.pixels[j] >= 0.5f && t.pixels[j] != kNever; };
+	parallel_for(h, threads, [&](int y0, int y1) {
+		std::vector<Fix> mine;
+		std::vector<size_t> left, dim;
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = t.index(x, y);
+				const float a = alpha.pixels[i];
+				if (!(a > 0.0f) || a >= 0.5f) continue;
+				float best = t.pixels[i], f = 0.0f;
+				for (int oy = -kEdge; oy <= kEdge; oy++) {
+					for (int ox = -kEdge; ox <= kEdge; ox++) {
+						const int d2 = ox * ox + oy * oy;
+						if (d2 > kEdge * kEdge || !t.inside(x + ox, y + oy)) continue;
+						const size_t j = t.index(x + ox, y + oy);
+						if (!solid(j) || (part && part->pixels[j] != part->pixels[i])) continue;
+						const float v = t.pixels[j] + std::sqrt(static_cast<float>(d2));
+						if (v < best) {
+							best = v;
+							f = speed.pixels[j];
+						}
+					}
+				}
+				if (f > 0.0f) mine.push_back(Fix{ i, best, f });
+				else if (a < kHaze) dim.push_back(i);
+				else if (t.pixels[i] == kNever) left.push_back(i);
+			}
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		fixes.insert(fixes.end(), mine.begin(), mine.end());
+		alone.insert(alone.end(), left.begin(), left.end());
+		haze.insert(haze.end(), dim.begin(), dim.end());
+	});
+	auto apply = [&] {
+		if (fixes.empty()) return;
+		if (out_speed.empty()) out_speed = speed;
+		for (const Fix& x : fixes) {
+			t.pixels[x.i] = x.t;
+			out_speed.pixels[x.i] = x.f;
+		}
+		fixes.clear();
+	};
+	// ref のうち、いちばん近い所の T + 距離にする（前より早くなるときだけ）。limit(i)：直してよい距離（0 = 直さない）
+	auto follow = [&](const std::vector<size_t>& list, auto&& ref, auto&& limit) {
+		if (list.empty()) return;
+		Image<uint8_t> mark(w, h, 0);
+		for (size_t i = 0; i < mark.pixels.size(); i++) mark.pixels[i] = ref(i) ? 1 : 0;
+		Image<int32_t> nearest;
+		nearest_marked(mark, nearest, threads);
+		const ImageF& f = out_speed.empty() ? speed : out_speed;
+		for (size_t i : list) {
+			const int32_t j = nearest.pixels[i];
+			if (j < 0 || (part && part->pixels[static_cast<size_t>(j)] != part->pixels[i])) continue;
+			const double dx = static_cast<double>(i % w) - j % w, dy = static_cast<double>(i / w) - j / w;
+			const double d = std::sqrt(dx * dx + dy * dy);
+			const float v = t.pixels[static_cast<size_t>(j)] + static_cast<float>(d);
+			if (d <= limit(i) && v < t.pixels[i]) fixes.push_back(Fix{ i, v, f.pixels[static_cast<size_t>(j)] });
+		}
+	};
+	const double inf = std::numeric_limits<double>::infinity();
+	const double far_limit = !islands ? 0.0 : max_distance > 0.0 ? max_distance : inf;
+	out_speed = ImageF();
+	apply();
+	follow(alone, solid, [&](size_t) { return far_limit; });
+	apply();
+	follow(haze, [&](size_t j) { return alpha.pixels[j] >= kHaze && t.pixels[j] != kNever; },
+		   [&](size_t i) { return t.pixels[i] != kNever ? inf : std::max(far_limit, kHazeEdge); });
+	apply();
+}
+
+std::vector<VisibleRange> part_visible_ranges(const ImageF& alpha, const ImageF& t, const ImageF& speed, const Image<int32_t>& part, int count) {
+	std::vector<VisibleRange> out(static_cast<size_t>(std::max(count, 0)));
+	std::vector<uint8_t> state(out.size(), 0);	// 1 = 見える所がある、2 = 届いた所がある、4 = 届かない所がある
+	for (size_t i = 0; i < t.pixels.size(); i++) {
+		if (!(alpha.pixels[i] > 0.0f)) continue;
+		const size_t p = static_cast<size_t>(part.pixels[i]);
+		const float v = t.pixels[i];
+		if (v == kNever) {
+			state[p] |= 1 | 4;
+			continue;
+		}
+		VisibleRange& r = out[p];
+		r.t_min = state[p] & 2 ? std::min(r.t_min, v) : v;
+		r.t_max = std::max(r.t_max, v);
+		r.f_min = std::min(r.f_min, speed.pixels[i]);
+		state[p] |= 1 | 2;
+	}
+	for (size_t p = 0; p < out.size(); p++) out[p].all_reached = state[p] == 3;
+	return out;
 }
 
 } // namespace af2

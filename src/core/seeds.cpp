@@ -62,7 +62,7 @@ void value_seeds(const ImageF& value, double duration, double contrast_percent, 
 	}
 }
 
-void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength) {
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start) {
 	const int w = alpha.width, h = alpha.height;
 	initial = ImageF(w, h, kNever);
 	strength = ImageF(w, h, 0.0f);
@@ -122,7 +122,7 @@ void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& in
 			const double m = comp_min[static_cast<size_t>(id)];
 			const double pj = proj(x, y);
 			if (pj <= m + 1.0) {	// 最初に触れた所から1pxの帯。始まる t は線がそのピクセルに届いた距離
-				initial.at(x, y) = static_cast<float>(pj - g);
+				initial.at(x, y) = static_cast<float>(pj - (own_start ? m : g));
 				strength.at(x, y) = 1.0f;
 			}
 		}

@@ -1,11 +1,12 @@
 // 塗り1つを描く（S6）と確認表示。色・帯・先端の計算は src/core/fill.cpp と同じ
 // t0 = 元画像（乗算済み）
-// t1 = T と F（R = hi、G = lo × 2048、B = F、A = 1 + 始点の強さ。src/core/half.h）
+// t1 = T と F（R = hi、G = lo × 2048、B = F、A = 1 + 始点の強さ、またはかたまりの番号。src/core/half.h）
 //      確認表示の速度マップ・境界とブリッジでは中身を入れ替えて送る（engine.cpp）
 // t2 = 表（幅 table_n）。1行目 = 塗られた秒（R = hi、G = lo × 2048、× sec_scale）、2〜6行目 = 塗り1〜5のグラデーション
 // t3 = 形（R = 符号つき距離、G・B = 外のピクセルから近い形のピクセルへのずれ。src/core/distance.h の shape_geometry。
 //      A = 形の外の「延ばしたT」− 近い形のピクセルの T。src/core/arrival.h の extend_outside）
 // t4 = 塗り方「レイヤー」の画像（S9。中心を合わせて等倍。使わないときは1×1の透明）
+// t5 = かたまりごとの表（S12。使わないときは1×1。src/core/parts.h）
 // 出力 = この塗りだけの絵（乗算済み）。形の中は元画像のアルファを掛けずに不透明で描き、最後に final_ps で掛ける
 //        （塗りを重ねたとき、縁に下の塗りの色がにじまないように）
 Texture2D<float4> src : register(t0);
@@ -13,6 +14,7 @@ Texture2D<float4> arrival : register(t1);
 Texture2D<float4> table : register(t2);
 Texture2D<float4> geom : register(t3);
 Texture2D<float4> fill_layer : register(t4);
+Texture2D<float4> parts : register(t5);
 
 cbuffer Params : register(b0) {
 	float t_now;	  // 今の t
@@ -48,8 +50,51 @@ cbuffer Params : register(b0) {
 	float tip_size;	  // 模様の大きさ（px）
 	float tip_cos;	  // 模様の向き
 	float tip_sin;
+	int part_on;	  // かたまりごと（S12）：1 = 今の t と帯を表から読む
+	int part_row;	  // 表の中の、この塗りの帯の最初の行
+	float part_sec;	  // 表の秒に掛ける数
+	float bleed;	  // 水彩のにじみ（S12。先端をずらす px）
+	float bleed_size; // にじみの模様の大きさ（px）
+	uint bleed_seed;
+	int2 unused;
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
+
+#include "tip.hlsli"
+
+// このピクセルの時計。かたまりごとでなければ、cbuffer の値そのまま
+struct Clock {
+	int id;
+	float t, sec;		 // 今の t と秒
+	float t_min, t_max;	 // 見えている所の T の範囲
+	float sec_k;		 // 秒の表を引くときに T に掛ける数
+};
+Clock clock_of(float4 a) {
+	Clock c;
+	c.id = part_of(a);
+	c.t = t_now;
+	c.sec = now_sec;
+	c.t_min = t_min;
+	c.t_max = t_vis_max;
+	c.sec_k = 1.0;
+	if (part_on != 0) {
+		float4 r0 = parts.Load(int3(c.id, 0, 0));
+		float4 r1 = parts.Load(int3(c.id, 1, 0));
+		float4 r2 = parts.Load(int3(c.id, 2, 0));
+		c.sec = part_value(r0.rg, part_sec);
+		c.t = part_value(r0.ba, t_scale);
+		c.t_min = part_value(r1.rg, t_scale);
+		c.t_max = part_value(r1.ba, t_scale);
+		c.sec_k = part_value(r2.rg, 1.0);
+	}
+	return c;
+}
+// k 本目の帯（x = 先端の t、y = 後ろの t）
+float2 band_at(int k, int id) {
+	if (part_on == 0) return bands[k].xy;
+	float4 r = parts.Load(int3(id, part_row + k, 0));
+	return float2(part_value(r.rg, t_scale), part_value(r.ba, t_scale));
+}
 
 // 10本の色の帯（赤→黄→緑→水色→青→紫）
 float3 band_color(float u) {
@@ -107,12 +152,13 @@ float tip_cover(float c, float2 xy) {
 }
 
 // 帯の被覆率（帯の和）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
-float band_cover(float T, float F, float e, float n, float2 xy) {
+float band_cover(int id, float T, float F, float e, float n, float2 xy) {
 	float c = 0.0;
 	for (int k = 0; k < band_count; k++) {
-		float d = (bands[k].x - T) * F + e + n;
+		float2 band = band_at(k, id);
+		float d = (band.x - T) * F + e + n;
 		float front = tip_width > 0.0 ? tip_cover(d / tip_width, xy) : edge_of(d);
-		float back = bands[k].y > -1e29 ? edge_of((bands[k].y - T) * F - e + n) : 0.0;
+		float back = band.y > -1e29 ? edge_of((band.y - T) * F - e + n) : 0.0;
 		if (line_width > 0.0) back = edge_of(d - line_width);
 		c = max(c, front * (1.0 - back));
 	}
@@ -127,7 +173,7 @@ float4 gradient_at(float u) {
 }
 
 // 塗りの色（乗算済み）。al = 形のアルファ、q = 読む位置、w・h = 画像の大きさ
-float4 fill_color(float4 c, float T, float al, int2 q, int w, int h) {
+float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int w, int h) {
 	if (fill_mode == 0) return c.a > 0.0 ? c * (al / c.a) : float4(0, 0, 0, 0);
 	if (fill_mode == 3) {
 		// レイヤー：中心を合わせて等倍（レイヤー始点と同じ置き方）。並べるときは繰り返す
@@ -143,45 +189,18 @@ float4 fill_color(float4 c, float T, float al, int2 q, int w, int h) {
 	float4 k = color;
 	if (fill_mode == 2) {
 		float d = max(duration, 1e-4);
-		float s = sec_of(T);
+		float s = sec_of(T * now.sec_k);
 		float u = 0.0;
-		if (mapping == 0) u = (now_sec - s) / d;
+		if (mapping == 0) u = (now.sec - s) / d;
 		else if (mapping == 1) u = s / d;
 		else {
-			float tf = min(t_now, t_vis_max);  // 全部埋まったあとは広がりを保つ
-			u = tf > t_min ? (tf - T) / (tf - t_min) : 1.0;
+			float tf = min(now.t, now.t_max);  // 全部埋まったあとは広がりを保つ
+			u = tf > now.t_min ? (tf - T) / (tf - now.t_min) : 1.0;
 		}
 		k = gradient_at(saturate(u));
 	}
 	float a = saturate(k.a) * al;
 	return float4(saturate(k.rgb) * a, a);
-}
-
-// ディスプレイスの模様（値ノイズ2段、−1〜1）
-float hash01(int2 p, uint s) {
-	uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u + s * 2246822519u;
-	h = (h ^ (h >> 13)) * 1274126177u;
-	h = h ^ (h >> 16);
-	return float(h) / 4294967295.0;
-}
-float vnoise(float2 x, uint s) {
-	int2 i = int2(floor(x));
-	float2 f = x - floor(x);
-	float2 u = f * f * (3.0 - 2.0 * f);
-	float a = hash01(i, s), b = hash01(i + int2(1, 0), s), c = hash01(i + int2(0, 1), s), d = hash01(i + int2(1, 1), s);
-	return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
-}
-float noise2(float2 x, uint s) {
-	return (vnoise(x, s) * 0.67 + vnoise(x * 2.0 + 17.0, s + 101u) * 0.33) * 2.0 - 1.0;
-}
-
-// 先端のゆらぎ（px）。2つの模様を逆向きに流して混ぜる（時間でなめらかに形が変わる）
-float wobble(float2 xy) {
-	if (wob_amp <= 0.0) return 0.0;
-	float2 x = xy / max(wob_size, 1.0);
-	float2 dt = float2(0.37, 0.21) * wob_time;
-	float n = noise2(x + dt, wob_seed + 31u) * 0.6 + noise2(x * 2.3 - dt * 1.7 + 41.0, wob_seed + 57u) * 0.4;
-	return n * wob_amp;
 }
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {
@@ -195,12 +214,12 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		float3 col = float3(s, s, s) + b * float3(0.2, 0.8, 1.0);
 		return float4(col, saturate(s + b));
 	}
-	bool never0 = a.r > 2.0;
-	float T0 = (a.r + a.g / 2048.0) * t_scale;
+	bool never0 = arrival_never(a);
+	float T0 = arrival_t(a);
 	if (view == 1) {
 		if (c.a <= 0.0) return float4(0, 0, 0, 0);
 		float3 col = never0 ? float3(0.5, 0.5, 0.5) : band_color(T0 / max(t_vis_max, 1e-6));
-		if (!never0 && abs(t_now - T0) * a.b < 1.0) col = float3(1, 1, 1);	// 今の先端
+		if (!never0 && abs(now_t(part_of(a)) - T0) * a.b < 1.0) col = float3(1, 1, 1);	// 今の先端
 		return float4(col * c.a, c.a);
 	}
 	if (view == 2) {
@@ -238,22 +257,24 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	float al = src.Load(int3(q, 0)).a > 0.0 ? 1.0 : 0.0;	 // 形の中は不透明（アルファは最後に掛ける）
 	float4 cs = src.Load(int3(q, 0));
 	float4 as = arrival.Load(int3(q, 0));
-	float T = (as.r + as.g / 2048.0) * t_scale;
+	float T = arrival_t(as);
 	float F = as.b;
-	bool never = as.r > 2.0;
+	bool never = arrival_never(as);
 	if (grow > 0.0 && sd > 0.0 && keep_shape == 0) {
 		// 拡大：形の外は、近い形のピクセルの T を距離で延ばした値（速さ1）を使う。色は近い形のピクセルから
 		int2 qs = clamp(q + int2(round(g.gb)), int2(0, 0), int2(w - 1, h - 1));
 		float4 an = arrival.Load(int3(qs, 0));
 		cs = src.Load(int3(qs, 0));
-		never = an.r > 2.0;
-		T = (an.r + an.g / 2048.0) * t_scale + g.a;
+		never = arrival_never(an);
+		T = arrival_t(an) + g.a;
+		as.a = an.a;  // かたまりの番号も近い形から
 		F = 1.0;
 		al = saturate(grow - sd + 0.5);
 	} else if (grow < 0.0) {
 		al *= saturate(-sd + grow + 0.5);	 // 縁から削る
 	}
 	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
-	float cover = band_cover(T, F, grow, wobble(float2(q) + 0.5), pos.xy - float2(float(w), float(h)) * 0.5);
-	return fill_color(cs, T, al, q, w, h) * cover;
+	Clock now = clock_of(as);
+	float cover = band_cover(now.id, T, F, grow, tip_shift(float2(q) + 0.5), pos.xy - float2(float(w), float(h)) * 0.5);
+	return fill_color(now, cs, T, al, q, w, h) * cover;
 }

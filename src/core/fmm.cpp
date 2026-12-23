@@ -253,7 +253,8 @@ FmmStats stats_of(const ImageF& out) {
 
 } // namespace
 
-FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial) {
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial,
+					   const Image<int32_t>* part) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
@@ -273,6 +274,7 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 			for (int x = x0; x <= x1; x++) {
 				const double d = std::hypot(x + 0.5 - s.x, y + 0.5 - s.y);
 				if (d > reach) continue;
+				if (part && s.part >= 0 && part->pixels[out.index(x, y)] != s.part) continue;
 				const float f = F[out.index(x, y)];
 				if (!(f > 0.0f)) continue;
 				m.candidate(m.at(x, y), static_cast<float>(s.t0 + std::max(0.0, d - s.radius) / f));

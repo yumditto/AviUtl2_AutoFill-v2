@@ -11,6 +11,7 @@
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
+#include "core/parts.h"
 #include "core/resample.h"
 #include "core/seeds.h"
 #include "core/speed_map.h"
@@ -61,8 +62,15 @@ struct ArrivalInput {
 	double outline_width = 6.0;
 	double outline_inner = 1.0;
 
+	// かたまりごとの遅延（S12）：形のつながりごとに、別の画像のように解く。
+	// 点の x・y は、かたまりの中心からの位置（px）。自動ブリッジの代わりに、part_gap px までの隙間だけを橋でつなぐ
+	bool split_parts = false;
+	double part_gap = 0.0;
+	bool pack_parts = false;  // GPU に送る A に、始点の強さの代わりにかたまりの番号を入れる
+
 	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
+	bool need_soft_edge = false;  // 形の距離に、縁の A でなめらかにする補正を付ける（水彩・つや。S12）
 	bool need_view = true;	 // 確認表示用の画像（形・橋・速度マップの half）を作る（表示＝速度マップ・境界とブリッジ、下地＝速度マップのとき）
 	double extend_px = 0.0;  // 形の外の T を延ばす距離（px。拡大する塗りがあるとき。0なら延ばさない）
 };
@@ -76,8 +84,11 @@ struct ArrivalField {
 	bool has_geom = false;
 	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
 	Image<int16_t> gx, gy;
+	ImageF soft;	// 縁の補正（need_soft_edge のときだけ。無ければ空）
 	ImageF wall;	// 線画の線（出力の大きさ。無ければ空）。始点から先で線の所を埋めるのに使う
 	ImageF band;	// 輪郭を先に（S10）：縁の帯（1 = 帯。計算解像度の大きさ。使わなければ空）
+	Image<int32_t> part;	  // かたまりの番号（計算解像度の大きさ。使わなければ空。S12）
+	std::vector<Part> parts;  // かたまり（計算解像度の px）
 	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
 	AutoBridgeStats bridges;
@@ -87,7 +98,9 @@ struct ArrivalField {
 struct ArrivalOutput {
 	PackedArrival packed;
 	VisibleRange visible;	  // 見えている所の T・F の範囲
-	std::vector<uint16_t> geom_half;  // R 符号つき距離、G/B 近い形へのずれ、A 延ばした T − 近い形の T（形の距離が無ければ空）
+	std::vector<Part> parts;  // かたまり（出力の px。使わなければ空。S12）
+	std::vector<VisibleRange> part_visible;	 // かたまりごとの、見えている所の範囲
+	std::vector<uint16_t> geom_half;  // R 符号つき距離、G/B 近い形へのずれ、A 外は 延ばした T − 近い形の T・中は縁の補正（形の距離が無ければ空）
 	FmmStats fmm;
 	int moved = 0;	// 透明な所から動かした点の数
 	std::vector<std::pair<std::string, double>> timings;  // 段階ごとの ms（ログと計測用）

@@ -31,6 +31,13 @@ void Hasher::add_bytes(const void* data, size_t size) {
 	const auto* p = static_cast<const unsigned char*>(data);
 	uint64_t h = state_;
 	size_t i = 0;
+	// 大きいデータは4列に分けて混ぜる（前の結果を待たずに進められるので速い）
+	if (size >= 256) {
+		uint64_t lane[4] = { h, h ^ kMul2, h + kMul3, rotl(h, 17) };
+		for (; i + 32 <= size; i += 32)
+			for (int k = 0; k < 4; k++) lane[k] = rotl(lane[k] ^ (load64(p + i + k * 8) * kMul1), 29) * kMul2;
+		for (uint64_t v : lane) h = rotl(h ^ mix64(v), 27) * kMul1 + 0x52dce729ull;
+	}
 	for (; i + 8 <= size; i += 8) {
 		h = rotl(h ^ mix64(load64(p + i) * kMul1), 27) * kMul1 + 0x52dce729ull;
 	}
