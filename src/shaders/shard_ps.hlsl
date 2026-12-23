@@ -1,0 +1,51 @@
+// かけら（S15）：落ち着いたかけらはそのまま、動いているかけらは回しながら・ずらしながら描く
+// t0 = 絵（乗算済み。縁のアルファも掛けた後）、t1 = 番号（R・G）、t2 = かけらの表、t3 = 動いているかけら、t4・t5 = タイル
+// 表の中身は src/core/shards.h
+Texture2D<float4> image : register(t0);
+Texture2D<float4> extra : register(t1);
+Texture2D<float4> cells : register(t2);
+Texture2D<float4> moving : register(t3);
+Texture2D<float4> tiles : register(t4);
+Texture2D<float4> tile_list : register(t5);
+
+cbuffer Params : register(b0) {
+	int glow;	// 1 = 光の絵（足し合わせる）
+	int3 unused;
+};
+
+#include "tiles.hlsli"
+
+int id_at(int2 p) {
+	float4 v = extra.Load(int3(p, 0));
+	return split_int(v.rg);
+}
+
+float4 psmain(float4 pos : SV_Position) : SV_Target {
+	int2 p = int2(pos.xy);
+	int own = id_at(p);
+	// かけらの外（形の外にはみ出した塗りなど）と、落ち着いたかけらはそのまま
+	float own_state = own > 0 ? cells.Load(int3(table_at(own * 2), 0)).r : 2.0;
+	float4 o = own_state > 1.5 ? image.Load(int3(p, 0)) : float4(0, 0, 0, 0);
+	int2 range = tile_range(p);
+	for (int k = 0; k < range.y; k++) {
+		float4 m = moving.Load(int3(table_at(tile_item(range.x + k)), 0));
+		int id = split_int(m.rg);
+		float4 c = cells.Load(int3(table_at(id * 2), 0));
+		float2 center = split_pos(cells.Load(int3(table_at(id * 2 + 1), 0)));
+		// 描く位置 → 元の絵の位置（回転と拡大の逆）
+		float2 d = pos.xy - center - m.ba;
+		float2 s = float2(d.x * c.g + d.y * c.b, -d.x * c.b + d.y * c.g) / max(c.a, 1e-3) + center - 0.5;
+		int2 i = int2(floor(s));
+		float2 f = s - floor(s);
+		float4 sum = float4(0, 0, 0, 0);
+		// まわりの4つのうち、このかけらの画素だけを混ぜる（縁もなめらかになる）
+		for (int q = 0; q < 4; q++) {
+			int2 at = i + int2(int(uint(q) & 1u), int(uint(q) >> 1));
+			float2 w = float2((uint(q) & 1u) != 0u ? f.x : 1.0 - f.x, (uint(q) >> 1) != 0u ? f.y : 1.0 - f.y);
+			if (id_at(at) == id) sum += image.Load(int3(at, 0)) * (w.x * w.y);
+		}
+		sum *= saturate(c.r);  // 飛んでくる間は、だんだん濃くなる
+		o = glow != 0 ? o + sum : sum + o * (1.0 - sum.a);
+	}
+	return o;
+}

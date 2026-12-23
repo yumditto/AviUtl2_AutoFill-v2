@@ -109,20 +109,24 @@ void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, Imag
 	}
 }
 
-void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out, int threads) {
+void turbulence_grid(int width, int height, double step, double cx, double cy, const TurbulenceParams& p, ImageF& out, int threads) {
 	out = ImageF(width, height);
 	const FractalNoise noise(p.seed ^ 0x7a3c9e11u);	 // ノイズ始点と同じシードでも違う模様にする
 	const double inv = 1.0 / std::max(p.scale, 1e-3);
 	const double z = p.evolution / 360.0;
 	parallel_for(height, threads, [&](int j0, int j1) {
 		for (int j = j0; j < j1; j++) {
-			const double y = (j + 0.5 - height * 0.5) * inv;
+			const double y = (j * step - cy) * inv;
 			for (int i = 0; i < width; i++) {
-				const double x = (i + 0.5 - width * 0.5) * inv;
+				const double x = (i * step - cx) * inv;
 				out.at(i, j) = static_cast<float>(std::clamp(noise.value01(x, y, z, p.complexity, p.contrast) + p.brightness, 0.0, 1.0));
 			}
 		}
 	});
+}
+
+void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out, int threads) {
+	turbulence_grid(width, height, 1.0, width * 0.5 - 0.5, height * 0.5 - 0.5, p, out, threads);
 }
 
 void layer_map(int width, int height, const ImageF& value, ImageF& out) {

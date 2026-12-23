@@ -38,4 +38,8 @@ bool bands_full(const std::vector<Band>& bands, const VisibleRange& r, double so
 // fills を下から順に重ねた結果が変わらないように、描かなくてよい塗りを外す
 FillPlan plan_fills(const std::vector<PlanFill>& fills, bool all_reached);
 
+// 重ねる順の入れ替え（S15）。order[k] = 塗り k の「順序」（小さいほど下。同じなら番号の小さい方が下）
+// 塗り target を step 個上（負なら下）へ動かし、1から振り直した「順序」を返す。端では止まる
+std::vector<int> moved_order(const std::vector<int>& order, int target, int step);
+
 } // namespace af2

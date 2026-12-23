@@ -7,6 +7,7 @@
 //      A = 形の外の「延ばしたT」− 近い形のピクセルの T。src/core/arrival.h の extend_outside）
 // t4 = 塗り方「レイヤー」の画像（S9。中心を合わせて等倍。使わないときは1×1の透明）
 // t5 = かたまりごとの表（S12。使わないときは1×1。src/core/parts.h）
+// t6 = 次の絵（絵の切りかえ。S15。使わないときは1×1）。塗り方「元画像」は、この絵の色とアルファで描く
 // 出力 = この塗りだけの絵（乗算済み）。形の中は元画像のアルファを掛けずに不透明で描き、最後に final_ps で掛ける
 //        （塗りを重ねたとき、縁に下の塗りの色がにじまないように）
 Texture2D<float4> src : register(t0);
@@ -15,6 +16,7 @@ Texture2D<float4> table : register(t2);
 Texture2D<float4> geom : register(t3);
 Texture2D<float4> fill_layer : register(t4);
 Texture2D<float4> parts : register(t5);
+Texture2D<float4> next_image : register(t6);
 
 cbuffer Params : register(b0) {
 	float t_now;	  // 今の t
@@ -56,7 +58,8 @@ cbuffer Params : register(b0) {
 	float bleed;	  // 水彩のにじみ（S12。先端をずらす px）
 	float bleed_size; // にじみの模様の大きさ（px）
 	uint bleed_seed;
-	int2 unused;
+	int switch_on;	  // 1 = 絵の切りかえ（t0 は元の絵と次の絵を合わせた形）
+	int unused;
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
 
@@ -176,8 +179,13 @@ float4 gradient_at(float u) {
 }
 
 // 塗りの色（乗算済み）。al = 形のアルファ、q = 読む位置、w・h = 画像の大きさ
-float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int w, int h) {
-	if (fill_mode == 0) return c.a > 0.0 ? c * (al / c.a) : float4(0, 0, 0, 0);
+float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int2 origin, int w, int h) {
+	if (fill_mode == 0) {
+		// 形のアルファ（c.a）は最後に掛けるので、割っておく。絵の切りかえでは次の絵を描く（形より透明な所は、透明のまま）
+		float4 k0 = c;
+		if (switch_on != 0) k0 = next_image.Load(int3(origin, 0));
+		return c.a > 0.0 ? k0 * (al / c.a) : float4(0, 0, 0, 0);
+	}
 	if (fill_mode == 3) {
 		// レイヤー：中心を合わせて等倍（レイヤー始点と同じ置き方）。並べるときは繰り返す
 		uint ulw, ulh;
@@ -263,11 +271,13 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	float T = arrival_t(as);
 	float F = as.b;
 	bool never = arrival_never(as);
+	int2 origin = q;  // 色を取る所
 	if (grow > 0.0 && sd > 0.0 && keep_shape == 0) {
 		// 拡大：形の外は、近い形のピクセルの T を距離で延ばした値（速さ1）を使う。色は近い形のピクセルから
 		int2 qs = clamp(q + int2(round(g.gb)), int2(0, 0), int2(w - 1, h - 1));
 		float4 an = arrival.Load(int3(qs, 0));
 		cs = src.Load(int3(qs, 0));
+		origin = qs;
 		never = arrival_never(an);
 		T = arrival_t(an) + g.a;
 		as.a = an.a;  // かたまりの番号も近い形から
@@ -279,5 +289,5 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
 	Clock now = clock_of(as);
 	float cover = band_cover(now.id, T, F, grow, tip_shift(float2(q) + 0.5), pos.xy - float2(float(w), float(h)) * 0.5);
-	return fill_color(now, cs, T, al, q, w, h) * cover;
+	return fill_color(now, cs, T, al, q, origin, w, h) * cover;
 }

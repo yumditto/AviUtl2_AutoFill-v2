@@ -20,6 +20,8 @@ struct Source {
 	int part = -1;		  // ≧ 0 なら、この番号のかたまりの中だけに置く（src/core/parts.h）
 };
 
+class SpeedMotion;	// 時間で変わる速度マップ（src/core/trail.h。S15）
+
 struct FmmStats {
 	int known = 0;		 // 届いたピクセルの数
 	float t_max = 0.0f;	 // 届いた所の T の最大
@@ -29,11 +31,12 @@ struct FmmStats {
 // initial：ピクセルごとの始まる t（ノイズ・レイヤーの始点。始点でない所は kNever）。空なら使わない
 // out：T（届かない所は kNever）
 // part：各ピクセルのかたまりの番号（Source::part を使うとき）
+// motion：時間で変わる速度マップ。speed に、先端が着いた時の値を掛けて進む
 FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr,
-					   const Image<int32_t>* part = nullptr);
+					   const Image<int32_t>* part = nullptr, const SpeedMotion* motion = nullptr);
 
 // known の値が kNever でない所を「確定」として、その外へ広げる（確定した所の値は変えない。S8）
 // speed が0の所には広げない（範囲を絞るのに使う）
-FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out);
+FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion = nullptr);
 
 } // namespace af2

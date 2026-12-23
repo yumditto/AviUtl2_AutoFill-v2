@@ -1,13 +1,16 @@
 #include "readback.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <mutex>
 
+#include "core/digest.h"
 #include "core/half.h"
 #include "core/image.h"
 #include "log.h"
+#include "shaders/digest_ps.h"
 
 namespace af2::readback {
 
@@ -122,6 +125,65 @@ bool read_input(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, std::vector
 		}
 	}
 	return true;
+}
+
+namespace {
+
+constexpr int kDigestChecks = 3;	   // 要約が正しいかを、CPU の計算と比べる回数（色なし・色ありで別々）
+constexpr int kChangingFrames = 4;	   // これだけ続けて変わったら、しばらく要約を作らない
+constexpr int kRestFrames = 30;
+std::atomic<bool> g_digest_off{ false };
+std::atomic<int> g_digest_checks[2]{ 0, 0 };
+
+bool read_digest(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, std::vector<uint16_t>& out) {
+	const LPCWSTR kDigest = L"resource:af2_digest";
+	const int dw = digest_size(w), dh = digest_size(h);
+	v->create_image_resource(kDigest, nullptr, dw, dh);
+	int params[4] = { kDigestBlock, need_color ? 1 : 0, 0, 0 };
+	LPCWSTR res[] = { L"object" };
+	out.resize(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4);
+	const bool ok = v->exec_pixelshader_data(g_digest_ps, static_cast<int>(sizeof(g_digest_ps)), kDigest, res, 1, params, static_cast<int>(sizeof(params)), nullptr, nullptr) &&
+					v->get_image_resource_data(kDigest, out.data(), dw, dh, dw * 8, OUTPUT_PIXEL_FORMAT::HF64);
+	v->release_image_resource(kDigest);
+	return ok;
+}
+
+} // namespace
+
+bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputState& state) {
+	const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
+	if (n < kMinPixels || g_digest_off || state.rest > 0) {
+		state.rest = std::max(state.rest - 1, 0);
+		state.valid = false;
+		return false;
+	}
+	static thread_local std::vector<uint16_t> now, image, expected;
+	bool ok = read_digest(v, w, h, need_color, now);
+	if (ok && g_digest_checks[need_color] < kDigestChecks) {
+		// 最初の数回は、同じ計算を CPU でもして確かめる（読めない・計算が違う環境では使わない）
+		g_digest_checks[need_color]++;
+		image.resize(n * 4);
+		ok = v->get_image_resource_data(L"object", image.data(), w, h, w * 8, OUTPUT_PIXEL_FORMAT::HF64);
+		if (ok) digest_image(image.data(), w, h, need_color, expected);
+		ok = ok && now == expected;
+		log::verbose(L"入力の画像の要約：%ls（%dx%d）", ok ? L"CPU の計算と同じ" : L"CPU の計算と違うので使わない", w, h);
+	}
+	if (!ok) {
+		g_digest_off = true;
+		state.valid = false;
+		return false;
+	}
+	if (state.valid && state.width == w && state.height == h && state.color == need_color && state.digest == now) {
+		state.changed = 0;
+		return true;
+	}
+	if (++state.changed >= kChangingFrames) state.rest = kRestFrames;
+	state.digest = now;
+	state.width = w;
+	state.height = h;
+	state.color = need_color;
+	state.valid = true;
+	return false;
 }
 
 } // namespace af2::readback

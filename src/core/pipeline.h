@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,10 @@
 #include "core/parts.h"
 #include "core/resample.h"
 #include "core/seeds.h"
+#include "core/shards.h"
 #include "core/speed_map.h"
+#include "core/strokes.h"
+#include "core/trail.h"
 
 namespace af2 {
 
@@ -68,6 +72,18 @@ struct ArrivalInput {
 	double part_gap = 0.0;
 	bool pack_parts = false;  // GPU に送る A に、始点の強さの代わりにかたまりの番号を入れる
 
+	// 動きの跡（S15）：点に移動を付けたときの、点ごとの跡（動かない点は1つだけの跡）。空なら points を使う
+	std::vector<Trail> trails;
+	// 乱流ノイズに移動を付けたときの、時刻ごとの設定。空なら turbulence を使う
+	std::vector<TurbulenceFrame> turbulence_frames;
+	bool trail_ratio = false;	 // 時刻が割合 u（進行度・時間の進め方）。「100%の t」が決まるまで繰り返し解く
+	double trail_soft = 0.0;	 // 100%の t = 見えている所の T の最大 + これ（px）
+
+	// 手描き・かけら（S15）。T を解いたあとに置き換える
+	bool stroke_on = false;
+	StrokeParams stroke;
+	ShardParams shard;	// size が0なら使わない
+
 	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
 	bool need_soft_edge = false;  // 形の距離に、縁の A でなめらかにする補正を付ける（水彩・つや。S12）
@@ -79,7 +95,9 @@ struct ArrivalInput {
 struct ArrivalField {
 	int width = 0, height = 0;	// 出力の大きさ
 	double scale = 1.0;			// 計算解像度。speed と reach はこの倍率の大きさ
-	ImageF speed;	// F（速度マップを掛けた後）
+	ImageF speed;	// F（速度マップを掛けた後。動く速度マップがあるときは、掛ける前）
+	ImageF map_fixed;					  // 時間で変わらない速度マップ（動く速度マップがあるときだけ）
+	std::shared_ptr<SpeedMotion> motion;  // 動く速度マップ（S15。無ければ nullptr）
 	ImageF reach;	// 塗りが通れる所（形＋橋。点を通れる所へ動かすのに使う）
 	bool has_geom = false;
 	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
@@ -100,6 +118,9 @@ struct ArrivalOutput {
 	VisibleRange visible;	  // 見えている所の T・F の範囲
 	std::vector<Part> parts;  // かたまり（出力の px。使わなければ空。S12）
 	std::vector<VisibleRange> part_visible;	 // かたまりごとの、見えている所の範囲
+	std::vector<double> full;  // 100%の t（かたまりごと。動きの跡を割合で解いたときだけ。S15）
+	ShardMap shards;		   // かけら（使わなければ空。id は extra に移す）
+	std::vector<uint16_t> extra;  // 手描きの線の濃さと、かけらの番号（ink_ps・shard_ps。どちらも使わなければ空）
 	std::vector<uint16_t> geom_half;  // R 符号つき距離、G/B 近い形へのずれ、A 外は 延ばした T − 近い形の T・中は縁の補正（形の距離が無ければ空）
 	FmmStats fmm;
 	int moved = 0;	// 透明な所から動かした点の数

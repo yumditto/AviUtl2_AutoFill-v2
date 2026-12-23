@@ -72,6 +72,13 @@ struct PackedArrival {
 	float scale = 1.0f;			 // T を 0〜1 に直すときの割る数
 };
 
+// 0〜1 に直した T を、hi と lo × kLoScale に分ける
+inline void pack_t(double u, uint16_t* p) {
+	u = std::min(u, 1.0);
+	p[0] = float_to_half(static_cast<float>(u));
+	p[1] = float_to_half(static_cast<float>((u - static_cast<double>(half_to_float(p[0]))) * kLoScale));
+}
+
 // threads：並列に使うスレッドの数（結果は同じ）
 // visible：見える所（A > 0）。あれば割る数をその中の T の最大にする（見えない橋の T が大きくても精度が落ちない）。
 //          見えない所の、それより大きい T は、最大の値に丸める

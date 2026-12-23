@@ -48,6 +48,12 @@ add_library(af2core STATIC
 	src/core/progress_timeline.cpp
 	src/core/char_order.cpp
 	src/core/parts.cpp
+	src/core/trail.cpp
+	src/core/strokes.cpp
+	src/core/shards.cpp
+	src/core/grains.cpp
+	src/core/tiles.cpp
+	src/core/digest.cpp
 )
 target_include_directories(af2core PUBLIC src)
 # S8：前処理を並列に動かす（std::thread）
@@ -130,6 +136,7 @@ if(AF2_BUILD_TESTS)
 		src/plugin/log.cpp
 	)
 	target_include_directories(af2_items_check PRIVATE src src/plugin ${CMAKE_BINARY_DIR}/generated)
+	target_link_libraries(af2_items_check PRIVATE af2core)
 	target_include_directories(af2_items_check SYSTEM PRIVATE third_party/aviutl2_sdk)
 	if(NOT WIN32)
 		target_include_directories(af2_items_check SYSTEM BEFORE PRIVATE tests/shim)
@@ -156,6 +163,12 @@ if(AF2_BUILD_PLUGIN)
 		down_ps
 		streak_ps
 		glow_ps
+		digest_ps
+		place_ps
+		switch_ps
+		ink_ps
+		shard_ps
+		grain_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})
@@ -216,6 +229,9 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/readback.cpp
 		src/plugin/diag.cpp
 		src/plugin/engine.cpp
+		src/plugin/settings.cpp
+		src/plugin/clock.cpp
+		src/plugin/layers.cpp
 		src/plugin/log.cpp
 		src/plugin/proc_video.cpp
 		${AF2_SHADER_HEADERS}

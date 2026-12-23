@@ -12,11 +12,13 @@
 #include <vector>
 
 #include "core/fill_plan.h"
+#include "core/grains.h"
 #include "core/half.h"
 #include "core/pipeline.h"
 #include "core/progress_timeline.h"
 #include "core/speed_table.h"
 #include "gpu_cache.h"
+#include "readback.h"
 
 namespace af2 {
 
@@ -35,6 +37,14 @@ struct ArrivalCache {
 	uint64_t field_key = 0;
 	bool field_valid = false;
 	std::vector<uint16_t> geom_half;  // 形の符号つき距離と近い形へのずれ（R, G, B。half × 4）
+	// S15
+	std::vector<double> full;		  // 100%の t（動きの跡を割合で解いたとき。かたまりごと）
+	ShardMap shards;				  // かけら
+	std::vector<uint16_t> extra;	  // かけらの番号と、手描きの線の濃さ
+	gpu::CachedTexture extra_gpu;
+	std::vector<GrainSite> grains;	  // 粒が出る所（かたまり・T の順）
+	uint64_t grain_key = 0;
+	readback::InputState input;		  // 入力の画像の要約（前のフレームと同じなら読み戻さない）
 	uint64_t last_used = 0;
 	size_t bytes = 0;  // このキャッシュの大きさ（上限の計算用）
 };
@@ -67,6 +77,13 @@ struct EaseCache {
 	ProgressTimeline timeline;
 };
 
+// 移動のあるトラックの、フレームごとの値（動きの跡。S15）
+struct TrackSeries {
+	std::string key;
+	std::vector<double> values;
+	bool moving = false;
+};
+
 struct EffectData {
 	int64_t effect_id = 0;
 	std::mutex mutex;
@@ -78,9 +95,12 @@ struct EffectData {
 	SpeedCache speed;
 	ProgressCache progress;
 	EaseCache ease;
+	std::map<const void*, TrackSeries> tracks;	// 設定項目ごと
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int last_fill_layer[5] = { -1, -1, -1, -1, -1 }, last_fill_layer_state[5] = { -2, -2, -2, -2, -2 };	// 塗り方「レイヤー」のログ用（S9）
+	int switch_state = 0;	// 絵の切りかえのログ用（読めた = 番号、読めない = −番号。S15）
+	int place_state = 0;	// 別レイヤーの位置のログ用（S15。同じ番号）
 	int backdrop_state = 0;	// 液体の屈折のログ用（0 = まだ、1 = 使えない、2 = 使えた。S13）
 	int frame_base = -1;  // 速度を読むフレーム番号の基準（0 = オブジェクト基準、1 = シーン基準、-1 = 未定）
 
