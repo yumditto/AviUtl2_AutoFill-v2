@@ -12,11 +12,11 @@ float height_at(int2 p) {
 	float4 a = arrival.Load(int3(p, 0));
 	float4 g = geom.Load(int3(p, 0));
 	float inside = g.a - g.r;  // 縁の A でなめらかにした距離（A は中では −1〜0 の補正）
-	if (arrival_never(a) || g.r >= 0.0 || inside <= 0.0) return 0.0;
 	float d = (now_t(part_of(a)) - arrival_t(a)) * a.b + tip_shift(float2(p) + 0.5);
 	float r = max(round_px, 1.0);
 	float q = 1.0 - saturate(min(d, inside) / r);
-	return sqrt(max(1.0 - q * q, 0.0)) * r * 0.9;
+	bool none = arrival_never(a) || g.r >= 0.0 || inside <= 0.0;
+	return none ? 0.0 : sqrt(max(1.0 - q * q, 0.0)) * r * 0.9;
 }
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {

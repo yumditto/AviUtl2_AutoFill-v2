@@ -11,14 +11,15 @@ float arrival_t(float4 a) { return (a.r + a.g / 2048.0) * t_scale; }
 int part_of(float4 a) { return part_on != 0 ? int(f32tof16(max(a.a, 1.0))) - 0x3c00 : 0; }
 // 表の値（hi と lo × 2048）。±50000 を超える物は「無限」
 float part_value(float2 v, float scale) {
-	if (v.x > 50000.0) return 1e30;
-	if (v.x < -50000.0) return -1e30;
-	return (v.x + v.y / 2048.0) * scale;
+	// 途中で return すると、ループの中で fxc が「未初期化」と言う（X4000）ので、1つの式にする
+	float r = (v.x + v.y / 2048.0) * scale;
+	return abs(v.x) > 50000.0 ? (v.x > 0.0 ? 1e30 : -1e30) : r;
 }
 // このピクセルの、今の t
 float now_t(int id) {
-	if (part_on == 0) return t_now;
-	return part_value(parts.Load(int3(id, 0, 0)).ba, t_scale);
+	float t = t_now;
+	if (part_on != 0) t = part_value(parts.Load(int3(id, 0, 0)).ba, t_scale);
+	return t;
 }
 
 // 値ノイズ（2段、−1〜1）

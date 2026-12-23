@@ -91,9 +91,12 @@ Clock clock_of(float4 a) {
 }
 // k 本目の帯（x = 先端の t、y = 後ろの t）
 float2 band_at(int k, int id) {
-	if (part_on == 0) return bands[k].xy;
-	float4 r = parts.Load(int3(id, part_row + k, 0));
-	return float2(part_value(r.rg, t_scale), part_value(r.ba, t_scale));
+	float2 b = bands[k].xy;
+	if (part_on != 0) {
+		float4 r = parts.Load(int3(id, part_row + k, 0));
+		b = float2(part_value(r.rg, t_scale), part_value(r.ba, t_scale));
+	}
+	return b;
 }
 
 // 10本の色の帯（赤→黄→緑→水色→青→紫）
