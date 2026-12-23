@@ -127,7 +127,7 @@ std::string to_utf8(const wchar_t* w) {
 struct Writer {
 	EDIT_SECTION* edit;
 	EFFECT_HANDLE effect;
-	int ok = 0, failed = 0;
+	int ok = 0, failed = 0, skipped = 0;
 	bool logged_track = false, logged_select = false, logged_color = false, logged_check = false;
 
 	// 項目名（設定名そのまま → 最後の::のあと）で今の値を読む
@@ -171,10 +171,13 @@ struct Writer {
 			logged_track = true;
 			log::info(L"[AutoFill2] プリセット：トラックの今の値の形 \"%ls\" = \"%hs\"", used, cur);
 		}
-		// 小数点以下の桁数を今の値に合わせる（中間点つきの形は最初の値だけを見る）
+		// 中間点や移動のあるトラック（値に , が入る）は書かない。数字1つを書いた瞬間に本体が落ちた（実機。docs/05 #25）
 		std::string c = cur;
-		const size_t comma = c.find(',');
-		if (comma != std::string::npos) c = c.substr(0, comma);
+		if (c.find(',') != std::string::npos) {
+			skipped++;
+			log::warn(L"[AutoFill2] プリセット：\"%ls\" は中間点や移動があるので書かない（今の値 \"%hs\"）", used, cur);
+			return;
+		}
 		const size_t dot = c.find('.');
 		const int digits = dot == std::string::npos ? 0 : static_cast<int>(c.size() - dot - 1);
 		char buf[64];
@@ -281,11 +284,31 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.track(u.blur, f.blur);
 		w.track(u.displace, f.displace);
 		w.track(u.displace_size, f.displace_size);
+		w.check(u.keep_shape, f.keep_shape);
 		w.select(u.order, k + 1);
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
-	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個", p.name, w.ok, w.failed);
+	// 塗り以外の見た目（S10）。プリセットで使わない物は初期値に戻す
+	const auto& l = p.look;
+	w.track(ui.wobble_amount, l.wobble_amount);
+	w.track(ui.wobble_size, l.wobble_size);
+	w.track(ui.wobble_speed, l.wobble_speed);
+	w.track(ui.tip_width, l.tip_width);
+	w.track(ui.tip_size, l.tip_size);
+	w.track(ui.tip_angle, l.tip_angle);
+	w.select(ui.tip_pattern, l.tip_pattern);
+	w.check(ui.outline_first, l.outline_first);
+	w.track(ui.outline_width, l.outline_width);
+	w.track(ui.outline_inner, l.outline_inner);
+	w.select(ui.loop, l.loop);
+	w.track(ui.loop_period, l.loop_period);
+	w.track(ui.line_width, l.line_width);
+	w.color(ui.line_color, l.line_color);
+	w.track(ui.line_glow, l.line_glow);
+	w.track(ui.line_opacity, l.line_opacity);
+	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
+			  w.failed, w.skipped);
 }
 
 namespace {
@@ -330,7 +353,7 @@ void do_reset(int index, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effec
 			}
 		}
 	}
-	log::info(L"[AutoFill2] 「%ls」を初期値に戻した：書けた %d 個、書けなかった %d 個、戻さない %d 個", g->name, w.ok, w.failed, skipped);
+	log::info(L"[AutoFill2] 「%ls」を初期値に戻した：書けた %d 個、書けなかった %d 個、戻さない %d 個（中間点・移動のあるトラック %d 個を含む）", g->name, w.ok, w.failed, skipped + w.skipped, w.skipped);
 }
 
 template <int N>

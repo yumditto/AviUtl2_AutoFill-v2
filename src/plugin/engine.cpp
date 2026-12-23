@@ -22,6 +22,7 @@
 #include "core/half.h"
 #include "core/hash.h"
 #include "core/image.h"
+#include "core/loop_time.h"
 #include "core/parallel.h"
 #include "core/pipeline.h"
 #include "core/speed_table.h"
@@ -80,6 +81,11 @@ struct Settings {
 	double value_duration = 2.0, value_contrast = 100.0;
 	bool value_invert = false;
 	bool reverse = false;
+	int loop = ui::kLoopNone;  // ループ（S10）
+	double loop_period = 2.0;
+	// 輪郭を先に（S10）
+	bool outline_first = false;
+	double outline_width = 6.0, outline_inner = 1.0;
 	double border = 1.0;  // 0〜1
 	// 速度マップ
 	double map_influence = 100.0;
@@ -115,6 +121,11 @@ struct Settings {
 	// 先端のゆらぎ（S9）
 	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
 	uint32_t wobble_seed = 0;
+	TipStyle tip;  // 先端の網点（S10）
+	// 先端の縁取り（S10）
+	double line_width = 0.0, line_glow = 0.0, line_opacity = 1.0;
+	PIXEL_RGBA line_color{ 255, 255, 255, 255 };
+	int output = ui::kOutputResult;	 // 出力（S10）
 	double exposure = 1.0;
 	int view = ui::kViewResult;
 	bool antialias = true;
@@ -150,6 +161,11 @@ Settings read_settings() {
 	s.value_contrast = std::max(ui.value_contrast->value, 0.0);
 	s.value_invert = ui.value_invert->value;
 	s.reverse = ui.reverse->value;
+	s.loop = ui.loop->value;
+	s.loop_period = std::max(ui.loop_period->value, 0.01);
+	s.outline_first = ui.outline_first->value;
+	s.outline_width = std::max(ui.outline_width->value, 1.0);
+	s.outline_inner = std::clamp(ui.outline_inner->value / 100.0, 0.0, 1.0);
 	s.border = ui.border_strength->value / 100.0;
 	s.map_influence = ui.map_influence->value;
 	s.map_border = ui.map_border->value;
@@ -228,6 +244,15 @@ Settings read_settings() {
 	s.wobble_size = std::max(ui.wobble_size->value, 1.0);
 	s.wobble_speed = std::max(ui.wobble_speed->value, 0.0);
 	s.wobble_seed = static_cast<uint32_t>(std::lround(std::max(ui.wobble_seed->value, 0.0)));
+	s.tip.width = static_cast<float>(std::max(ui.tip_width->value, 0.0));
+	s.tip.size = static_cast<float>(std::max(ui.tip_size->value, 1.0));
+	s.tip.angle_deg = static_cast<float>(ui.tip_angle->value);
+	s.tip.pattern = static_cast<TipPattern>(std::clamp(ui.tip_pattern->value, 0, 2));
+	s.line_width = std::max(ui.line_width->value, 0.0);
+	s.line_color = ui.line_color->value.get_color();
+	s.line_glow = std::max(ui.line_glow->value, 0.0);
+	s.line_opacity = std::clamp(ui.line_opacity->value / 100.0, 0.0, 1.0);
+	s.output = ui.output->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
 	s.resolution = ui.resolution->value;
@@ -589,6 +614,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 	hf.add(s.wall_mode);
 	if (s.wall_mode != ui::kWallNone) hf.add(s.wall_threshold);
 	if (s.map_image || s.wall_mode != ui::kWallNone) hf.add_bytes(pixels.data(), pixels.size() * sizeof(PIXEL_RGBA));
+	// 輪郭を先に（S10）：帯は形の結果、中の開始は始点から先の結果
+	hf.add(s.outline_first);
+	if (s.outline_first) {
+		hf.add(s.outline_width);
+		hs.add(s.outline_inner);
+	}
 	// 拡大する塗りがあるか（形の外の T を延ばすかどうか）
 	double max_grow = 0.0;
 	for (int k = 0; k < s.fill_count; k++)
@@ -703,6 +734,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 			in.value_contrast = s.value_contrast;
 			in.value_invert = s.value_invert;
 		}
+		in.outline_first = s.outline_first;
+		in.outline_width = s.outline_width;
+		in.outline_inner = s.outline_inner;
 		in.edge_mode = s.edge_kind == ui::kEdgeOutline ? EdgeMode::Outline : EdgeMode::Direction;
 		in.edge_angle = s.edge_angle;
 		// 形だけで決まる入力（色の速度マップ・線画の線）は、形を使い回すときは作らない（線は field に残してある）
@@ -770,6 +804,10 @@ bool render(FILTER_PROC_VIDEO* v) {
 	}
 
 	// 3. 今の t
+	// 進行度100%の t：見えている所の T の最大に、先端が柔らかい分（網点の幅・縁のぼかし・ゆらぎ・アンチエイリアス）を足す。
+	// 足さないと、100%になった瞬間に残りの網点などが一気に埋まる（実機の動画。個別オブジェクトのパーツごとにカクつく）
+	const double soft_px = s.tip.width + s.edge_blur * 0.5 + s.wobble_amount + 0.5;
+	const double t_full = static_cast<double>(c.visible_t_max) + soft_px;
 	// 秒：速度モードと、進行度が動く進行度モードはオブジェクトの先頭からの秒。
 	// 進行度が動かない進行度モードは「速度」欄の値で t を秒に直す（前からの決定事項）
 	double t_now = 0.0, now_sec = 0.0;
@@ -782,22 +820,25 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const double delay_sec = rank * s.char_delay;
 	// 逆再生（S9）：オブジェクトの最後から読む（最後のフレームの絵が最初に出て、塗られた逆の順に消える）
 	const double frame_now = s.reverse ? std::max(obj->frame_total - 1, 0) - obj->frame : obj->frame;
+	// ループ（S10）：遅延を引いたあとの秒を、周期で繰り返す（往復は行って戻る）。始まる前（負）はそのまま
+	auto looped = [&](double sec) { return loop_time(sec, s.loop, s.loop_period); };
+	const bool remapped = s.reverse || s.loop != ui::kLoopNone;	 // オブジェクトのフレームと読む時刻が違う
 	if (s.drive == ui::kDriveSpeed) {
-		const double frame = frame_now - delay_sec * table.fps();
-		t_now = table.t_at_frame(frame);
-		now_sec = frame / std::max(table.fps(), 1e-6);
+		const double fps = std::max(table.fps(), 1e-6);
+		now_sec = looped(frame_now / fps - delay_sec);
+		t_now = table.t_at_frame(now_sec * fps);
 		sec_of_t = [&](double t) { return table.sec_at_t(t); };
 	} else if (const ProgressTimeline* tl = progress_timeline(v, d, s)) {
 		// 進行度が動くとき：秒はオブジェクトの先頭からの秒。今の t も、塗りの開始・終了・繰り返しの帯も、
 		// 「その秒の進行度」から作る（進行度のイージングが、塗り2〜5やオブジェクト毎の遅延にもそのまま遅れて付く）
-		const double vmax = c.visible_t_max;
+		const double vmax = t_full;
 		// 今の時刻：個別オブジェクトのパーツなどで時間がずれていると、オブジェクトのフレームの値と「今の進行度」が合わない。
 		// そのときは表の中で今の進行度と同じ値になる、いちばん近い時刻を今とする（パーツごとに毎フレーム同じ答えになる）
 		double base_sec = frame_now / fps_of(v);
 		double matched = 0.0;
-		if (!s.reverse && tl->sec_matching(s.progress, base_sec, matched)) base_sec = matched;
-		now_sec = base_sec - delay_sec;
-		if (delay_sec <= 0.0 && !s.reverse) {
+		if (!remapped && tl->sec_matching(s.progress, base_sec, matched)) base_sec = matched;
+		now_sec = looped(base_sec - delay_sec);
+		if (delay_sec <= 0.0 && !remapped) {
 			// 遅延がなければ、今の t は「今の進行度」そのもの（表の誤差を入れない）
 			t_now = s.progress >= 100.0 ? ProgressTimeline::kFull : std::clamp(s.progress, 0.0, 100.0) / 100.0 * vmax;
 		} else {
@@ -809,15 +850,16 @@ bool render(FILTER_PROC_VIDEO* v) {
 		// 進行度が動かないとき（キーフレームなし）や読めないとき：t を「速度」欄の値で秒に直す（前の動き）
 		// オブジェクト毎の遅延：遅延の分だけ前のフレームで進行度を読む。読めなければ今の t から遅延の分を引く
 		double progress = s.progress, shift_t = 0.0;
-		if (delay_sec > 0.0 || s.reverse) {
+		if (delay_sec > 0.0 || remapped) {
 			double p = 0.0;
-			if (track_at(v, d, kProgressItem, s.progress, frame_now - delay_sec * fps_of(v), p)) {
-				progress = frame_now - delay_sec * fps_of(v) < 0.0 ? 0.0 : p;
+			const double frame_read = looped(frame_now / fps_of(v) - delay_sec) * fps_of(v);
+			if (track_at(v, d, kProgressItem, s.progress, frame_read, p)) {
+				progress = frame_read < 0.0 ? 0.0 : p;
 			} else {
 				shift_t = delay_sec * progress_speed;
 			}
 		}
-		t_now = std::clamp(progress, 0.0, 100.0) / 100.0 * c.visible_t_max - shift_t;
+		t_now = std::clamp(progress, 0.0, 100.0) / 100.0 * t_full - shift_t;
 		now_sec = t_now / progress_speed;
 		if (progress >= 100.0 && shift_t == 0.0) t_now = 1e30;	// 100%では届く所を全部埋める（先端のぼかしも残さない）
 		sec_of_t = [&](double t) { return t / progress_speed; };
@@ -924,10 +966,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 		int keep_shape;
 		float wob_amp, wob_size, wob_time;
 		uint32_t wob_seed;
-		int tile, unused[2];
+		int tile, tip_pattern;
+		float line_width;
+		float tip_width, tip_size, tip_cos, tip_sin;
 		float bands[kMaxBands][4];
 	};
-	static_assert(sizeof(RenderParams) == 128 + kMaxBands * 16, "constant buffer size");
+	static_assert(sizeof(RenderParams) == 144 + kMaxBands * 16, "constant buffer size");
 	auto render_params = [&](int k, int view) {
 		const auto& f = s.fills[k];
 		RenderParams rp{};
@@ -966,6 +1010,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.wob_time = static_cast<float>(now_sec * s.wobble_speed);
 		rp.wob_seed = s.wobble_seed;
 		rp.tile = f.tile ? 1 : 0;
+		rp.tip_pattern = static_cast<int>(s.tip.pattern);
+		rp.tip_width = s.tip.width;
+		rp.tip_size = s.tip.size;
+		rp.tip_cos = std::cos(s.tip.angle_deg * 3.14159265f / 180.0f);
+		rp.tip_sin = std::sin(s.tip.angle_deg * 3.14159265f / 180.0f);
 		return rp;
 	};
 	// 塗り方「レイヤー」の画像（S9）。使わない塗りと読めないときは1×1の透明
@@ -1023,6 +1072,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	// 作業用の画像は、塗るときだけ作る（ぼかし用は、ぼかす塗りがあるときだけ）
 	bool any_blur = false;
 	for (int k : order) any_blur = any_blur || s.fills[k].blur > 0.0;
+	// 先端の縁取り（S10）：塗りがあり、まだ全部埋まっていないときだけ
+	const bool draw_line = !order.empty() && s.line_width > 0.0 && s.line_opacity > 0.0 && t_now < ProgressTimeline::kFull * 0.5;
+	any_blur = any_blur || (draw_line && s.line_glow > 0.0);
 	if (!order.empty() && (!copy_object(kLayer) || (any_blur && !copy_object(kTmp)) || !copy_object(kAcc[0]) || !copy_object(kAcc[1]))) {
 		log::warn(L"[AutoFill2] 描画：作業用の画像を作れない");
 		release_all();
@@ -1071,6 +1123,48 @@ bool render(FILTER_PROC_VIDEO* v) {
 		first = false;
 		if (!ok) break;
 	}
+	if (ok && draw_line) {
+		// 今の先端に幅 px の線（単色、帯は今の t だけ）。形の外には出さない。光はぼかして加算で重ねる
+		RenderParams rp = render_params(0, 0);
+		rp.fill_mode = ui::kFillColor;
+		rp.color[0] = s.line_color.r / 255.0f;
+		rp.color[1] = s.line_color.g / 255.0f;
+		rp.color[2] = s.line_color.b / 255.0f;
+		rp.color[3] = s.line_color.a / 255.0f;
+		rp.band_count = 1;
+		rp.bands[0][0] = static_cast<float>(t_now);
+		rp.bands[0][1] = -1e30f;
+		rp.grow = 0.0f;
+		rp.displace = 0.0f;
+		rp.keep_shape = 1;
+		rp.tip_width = 0.0f;
+		rp.line_width = static_cast<float>(s.line_width);
+		ok = prepare_fill_layer(0) &&
+			 run(g_render_ps, static_cast<int>(sizeof(g_render_ps)), kLayer, render_res, 5, &rp, static_cast<int>(sizeof(rp)), L"縁取り");
+		CompositeParams cp{ ui::kBlendNormal, static_cast<float>(s.line_opacity), 0, 0 };
+		LPCWSTR r2[] = { kAcc[cur], kLayer };
+		ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], r2, 2, &cp, static_cast<int>(sizeof(cp)), L"縁取り");
+		cur = 1 - cur;
+		if (ok && s.line_glow > 0.0) {
+			BlurParams bp{};
+			bp.sigma = static_cast<float>(s.line_glow / 3.0);
+			bp.taps = std::clamp(static_cast<int>(std::ceil(s.line_glow)), 1, 64);
+			bp.stride = static_cast<float>(s.line_glow / bp.taps);
+			bp.keep_shape = 0;
+			LPCWSTR b0[] = { kLayer, kSrc };
+			bp.dir[0] = 1;
+			bp.dir[1] = 0;
+			ok = run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTmp, b0, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（横）");
+			LPCWSTR b1[] = { kTmp, kSrc };
+			bp.dir[0] = 0;
+			bp.dir[1] = 1;
+			ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kLayer, b1, 2, &bp, static_cast<int>(sizeof(bp)), L"縁取りの光（縦）");
+			CompositeParams gp{ ui::kBlendAdd, static_cast<float>(s.line_opacity), 0, 0 };
+			LPCWSTR g2[] = { kAcc[cur], kLayer };
+			ok = ok && run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), kAcc[1 - cur], g2, 2, &gp, static_cast<int>(sizeof(gp)), L"縁取りの光");
+			cur = 1 - cur;
+		}
+	}
 	if (fill_layer_made) {
 		v->release_image_resource(kFillLayer);
 		fill_layer_made = false;
@@ -1078,8 +1172,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	struct FinalParams {
 		int composite, has_fill, preview;
 		float max_grow;
-	} fp{ s.composite, ok && !order.empty() ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow) };
-	static_assert(sizeof(FinalParams) == 16, "constant buffer size");
+		int output, unused[3];
+	} fp{ s.composite, ok && !order.empty() ? 1 : 0, s.preview_input ? 1 : 0, static_cast<float>(max_grow), s.output, { 0, 0, 0 } };
+	static_assert(sizeof(FinalParams) == 32, "constant buffer size");
 	LPCWSTR r3[] = { order.empty() ? kSrc : kAcc[cur], kSrc, kArrival, kGeom };  // 塗りが無ければ t0 は読まない
 	const bool ok2 = run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), L"object", r3, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
 	release_all();

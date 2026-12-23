@@ -73,7 +73,10 @@ struct PackedArrival {
 };
 
 // threads：並列に使うスレッドの数（結果は同じ）
-void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr, int threads = 1);
+// visible：見える所（A > 0）。あれば割る数をその中の T の最大にする（見えない橋の T が大きくても精度が落ちない）。
+//          見えない所の、それより大きい T は、最大の値に丸める
+void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength = nullptr, int threads = 1,
+				  const ImageF* visible = nullptr);
 // 1ピクセルを戻す（テスト用。シェーダーと同じ計算）
 float unpack_arrival_t(const PackedArrival& p, size_t pixel);
 

@@ -84,6 +84,8 @@ ArrivalInput scaled_field_input(const ArrivalInput& in, double r, int threads) {
 	if (!in.map_layer.empty())
 		lo.map_layer = resize_image(in.map_layer, scaled_size(in.map_layer.width, r), scaled_size(in.map_layer.height, r));
 	lo.map_influence = in.map_influence;
+	lo.outline_first = in.outline_first;
+	lo.outline_width = in.outline_width * r;
 	return lo;
 }
 
@@ -97,6 +99,59 @@ void to_half(const ImageF& img, int w, int h, std::vector<uint16_t>& out, int th
 		for (size_t i = static_cast<size_t>(y0) * static_cast<size_t>(w); i < e; i++)
 			out[i] = float_to_half(std::clamp(v.pixels[i], 0.0f, 1.0f));
 	});
+}
+
+// 輪郭を先に（S10）。t は普通に解いた T（計算解像度）。これを次の T に置き換える：
+//   1. 帯の中だけで解く（点は帯の近い所へ動かす。ほかの始点は帯の中の物だけ使い、無ければ普通の T を帯の始まりにする）
+//   2. 中は、帯の T と「帯の T の最大」を inner で混ぜた値から、もう一度解く
+//   3. 帯は 1 の T、中は 2 の T。どちらでも届かない所は普通の T のまま
+void outline_first(const ArrivalField& f, const std::vector<Source>& sources, const ImageF& initial, double inner, ImageF& t) {
+	const int w = f.speed.width, h = f.speed.height;
+	const size_t n = f.speed.pixels.size();
+	ImageF band_speed = f.speed;
+	for (size_t i = 0; i < n; i++)
+		if (f.band.pixels[i] <= 0.0f) band_speed.pixels[i] = 0.0f;
+	std::vector<Source> band_sources;
+	for (Source src : sources) {
+		snap_to_opaque(f.band, src.x, src.y);
+		band_sources.push_back(src);
+	}
+	ImageF band_initial;
+	bool any_seed = false;
+	if (!initial.empty()) {
+		band_initial = initial;
+		for (size_t i = 0; i < n; i++) {
+			if (f.band.pixels[i] <= 0.0f) band_initial.pixels[i] = kNever;
+			else if (band_initial.pixels[i] != kNever) any_seed = true;
+		}
+	}
+	if (band_sources.empty() && !any_seed) {
+		// 帯に始点が無い：普通の T を帯の始まりにする（帯の中では普通と同じ T になる）
+		band_initial = ImageF(w, h, kNever);
+		for (size_t i = 0; i < n; i++)
+			if (f.band.pixels[i] > 0.0f) band_initial.pixels[i] = t.pixels[i];
+		any_seed = true;
+	}
+	ImageF t_band;
+	fast_marching(band_speed, band_sources, t_band, any_seed ? &band_initial : nullptr);
+	float band_max = 0.0f;
+	bool reached = false;
+	for (size_t i = 0; i < n; i++)
+		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) {
+			band_max = std::max(band_max, t_band.pixels[i]);
+			reached = true;
+		}
+	if (!reached) return;
+	const float k = static_cast<float>(std::clamp(inner, 0.0, 1.0));
+	ImageF known(w, h, kNever);
+	for (size_t i = 0; i < n; i++)
+		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) known.pixels[i] = t_band.pixels[i] + (band_max - t_band.pixels[i]) * k;
+	ImageF t_inner;
+	fast_marching_from(f.speed, known, t_inner);
+	for (size_t i = 0; i < n; i++) {
+		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) t.pixels[i] = t_band.pixels[i];
+		else if (f.band.pixels[i] <= 0.0f && t_inner.pixels[i] != kNever) t.pixels[i] = t_inner.pixels[i];
+	}
 }
 
 } // namespace
@@ -186,6 +241,20 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	speed_from_alpha(f.reach, in.border, f.speed);
 	tm.add("橋", ms_since(t0));
 
+	// 輪郭を先に（S10）：通れる所の縁から太さ px までを帯にする
+	f.band = ImageF();
+	if (in.outline_first) {
+		t0 = Clock::now();
+		Image<uint8_t> inside(w, h, 0);
+		for (size_t i = 0; i < inside.pixels.size(); i++) inside.pixels[i] = f.reach.pixels[i] > 0.5f ? 1 : 0;
+		ImageF dist;
+		distance_to_outside(inside, dist, threads);
+		f.band = ImageF(w, h, 0.0f);
+		const float limit = static_cast<float>(std::max(in.outline_width, 1.0));
+		for (size_t i = 0; i < dist.pixels.size(); i++) f.band.pixels[i] = inside.pixels[i] && dist.pixels[i] <= limit ? 1.0f : 0.0f;
+		tm.add("輪郭の帯", ms_since(t0));
+	}
+
 	map_task.get();
 	apply_speed_map(f.speed, m, in.map_influence);
 
@@ -252,6 +321,14 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	ImageF t;
 	out.fmm = fast_marching(f.speed, sources, t, initial.empty() ? nullptr : &initial);
 	tm.add("FMM", ms_since(t0));
+	if (!f.band.empty()) {
+		t0 = Clock::now();
+		outline_first(f, sources, initial, in.outline_inner, t);
+		out.fmm.t_max = 0.0f;
+		for (float v : t.pixels)
+			if (v != kNever) out.fmm.t_max = std::max(out.fmm.t_max, v);
+		tm.add("輪郭を先に", ms_since(t0));
+	}
 	// 計算解像度が等倍でなければ、T・F・始点の強さを出力の大きさに戻す（T は px を出力に直す）
 	ImageF speed_full;
 	if (r != 1.0) {
@@ -278,7 +355,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("外へ延ばす", ms_since(t1));
 	});
 	t0 = Clock::now();
-	pack_arrival(t, speed, out.packed, &strength, threads);
+	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha);
 	out.visible_t_max = visible_t_max(in.alpha, t);
 	out.visible_t_min = visible_t_min(in.alpha, t);
 	tm.add("詰める", ms_since(t0));
@@ -313,7 +390,7 @@ void compute_arrival(const ArrivalInput& in, ArrivalField& field, ArrivalOutput&
 }
 
 size_t field_bytes(const ArrivalField& f) {
-	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size() + f.wall.pixels.size()) * sizeof(float) +
+	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size() + f.wall.pixels.size() + f.band.pixels.size()) * sizeof(float) +
 		   (f.gx.pixels.size() + f.gy.pixels.size() + f.map_half.size() + f.shape_half.size() + f.bridge_half.size()) * sizeof(uint16_t);
 }
 

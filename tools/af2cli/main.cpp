@@ -350,6 +350,16 @@ int cmd_arrival_s9(int argc, char** argv) {
 	} else if (mode == "mapimage") {
 		in.map_image = channel_img(static_cast<int>(a));
 		in.map_influence = 100.0;
+	} else if (mode == "default") {
+		// 新しく掛けた直後と同じ：真ん中の点1つ、自動ブリッジあり（プラグインと同じ流れを通す）
+		in.bridge_auto = true;
+		in.bridge_thickness = 3.0;
+	} else if (mode == "outlinefirst") {
+		// 輪郭を先に（S10）：a = 太さ px、b = 中の開始 %。始点は左寄りの点
+		in.points[0].x = img.width * 0.15;
+		in.outline_first = true;
+		in.outline_width = a > 0.0 ? a : 6.0;
+		in.outline_inner = b / 100.0;
 	} else {
 		return 2;
 	}
@@ -577,6 +587,7 @@ struct CpuFill {
 	bool keep_shape = false;
 	af2::Blend blend = af2::Blend::Normal;
 	float opacity = 1.0f;
+	double tip_px = 0.0;  // 先端の縁取りの見本：> 0 なら先端からこの幅（T の px）だけを描く
 };
 
 struct CpuScene {
@@ -612,7 +623,8 @@ bool make_scene(const char* path, double px, double py, double speed, CpuScene& 
 	return true;
 }
 
-af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vector<CpuFill>& fills, bool under_input) {
+af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vector<CpuFill>& fills, bool under_input,
+						   const af2::TipStyle* tip = nullptr) {
 	const int w = sc.img.width, h = sc.img.height;
 	const float t_now = static_cast<float>(sc.table.t_at_sec(now_sec));
 	auto t_of_sec = [&](double sec) { return sec >= now_sec - 1e-9 ? static_cast<double>(t_now) : sc.table.t_at_sec(sec); };
@@ -639,8 +651,12 @@ af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vect
 					al *= std::clamp(-sd + static_cast<float>(fl.grow) + 0.5f, 0.0f, 1.0f);
 				}
 				if (tv == af2::kNever || al <= 0.0f || sc.alpha.pixels[is] <= 0.0f) continue;
-				const float cov = af2::band_cover(tv, fv, static_cast<float>(fl.grow), bands, true, 0.0f);
+				float cov = af2::band_cover(tv, fv, static_cast<float>(fl.grow), bands, true, 0.0f, tip, x + 0.5f - w * 0.5f, y + 0.5f - h * 0.5f);
 				if (cov <= 0.0f) continue;
+				if (fl.tip_px > 0.0 && t_now < 1e29f) {
+					cov *= std::clamp(tv - (t_now - static_cast<float>(fl.tip_px)) + 0.5f, 0.0f, 1.0f);
+					if (cov <= 0.0f) continue;
+				}
 				af2::Rgba k = fl.color;
 				const auto& p = sc.img.pixels[is];
 				if (fl.mode == 0) k = af2::Rgba{ p.r / 255.0f, p.g / 255.0f, p.b / 255.0f, 1.0f };
@@ -770,6 +786,38 @@ int cmd_fill_style(int argc, char** argv) {
 		CpuFill b;
 		b.color = af2::Rgba{ 0, 0.2f, 1, 1 };
 		fills = { a, b };
+	} else if (kind == "tip" || kind == "tipglow") {
+		// 先端の縁取り（案）：元画像の塗りの先端に、幅 6px の色の線。tipglow は線をぼかして重ねる
+		CpuFill a;
+		a.mode = 0;
+		CpuFill b;
+		b.color = kind == "tip" ? orange : cyan;
+		b.tip_px = kind == "tip" ? 6.0 : 4.0;
+		if (kind == "tipglow") {
+			CpuFill c = b;
+			c.blur = 10.0;
+			c.grow = 3.0;
+			c.blend = af2::Blend::Add;
+			fills = { a, c, b };
+		} else {
+			fills = { a, b };
+		}
+	} else if (kind == "dots" || kind == "dither" || kind == "lines") {
+		// 先端の網点（S10）：幅 60px、大きさ 10px、45°。元画像の色で塗る
+		af2::TipStyle tip;
+		tip.width = 60.0f;
+		tip.size = 10.0f;
+		tip.pattern = kind == "dots" ? af2::TipPattern::Dots : kind == "dither" ? af2::TipPattern::Dither : af2::TipPattern::Lines;
+		tip.size = kind == "dither" ? 4.0f : 10.0f;
+		CpuFill a;
+		a.mode = 0;
+		for (int k = 0; k < frames; k++) {
+			const double now = frames > 1 ? seconds * k / (frames - 1) : seconds;
+			char name[64];
+			std::snprintf(name, sizeof(name), "_f%d.png", k);
+			if (!save_png((std::string(argv[3]) + name).c_str(), render_fills(sc, now, { a }, false, &tip))) return 1;
+		}
+		return 0;
 	} else if (kind == "keep") {
 		// 形を保つ：ぼかし16pxでも輪郭は残り、先端だけがぼける
 		CpuFill a;
@@ -822,7 +870,7 @@ void usage() {
 				 "  af2cli arrival-points <in.png> <out_prefix> \"x,y,r,delay;...\" [border speed fps seconds]\n"
 				 "  af2cli arrival-noise <in.png> <out_prefix> [duration complexity scale contrast seed evolution border speed fps seconds]\n"
 				 "  af2cli arrival-map <in.png> <out_prefix> <border,flow|edges,turb> [influence lines x y speed fps seconds]\n"
-				 "  af2cli arrival-s9 <in.png> <out_prefix> <edge|outline|bright|wall|mapimage> [a b border%% speed seconds]\n"
+				 "  af2cli arrival-s9 <in.png> <out_prefix> <default|edge|outline|bright|wall|mapimage|outlinefirst> [a b border%% speed seconds]\n"
 				 "  af2cli gen-strokes <out.png>\n"
 				 "  af2cli arrival-bridge <in.png> <out_prefix> [expand max_distance thickness border x y speed fps seconds auto]\n"
 				 "  af2cli fill-seq <in.png> <out_prefix> <color|trail|order|fit|original> [x y speed duration edge_blur seconds frames]\n"

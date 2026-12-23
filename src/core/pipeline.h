@@ -54,6 +54,11 @@ struct ArrivalInput {
 	ImageF wall;
 	// 速度マップの元画像の明るさ・色（S9。0〜1、出力の大きさ）。空なら無し
 	ImageF map_image;
+	// 輪郭を先に（S10）：縁から outline_width px の帯を先に塗り、そのあと中を埋める。
+	// outline_inner：中が始まる時（0 = 帯が通ったすぐ後から、1 = 帯が全部塗られてから）
+	bool outline_first = false;
+	double outline_width = 6.0;
+	double outline_inner = 1.0;
 
 	double scale = 1.0;	 // 計算解像度（0.5 = 1/2、1 = 等倍、2 = 2倍）。T は出力の px に直して返す
 	bool need_geom = true;	 // 形の距離を作る（拡大縮小を使うとき。false なら geom_half は空）
@@ -71,6 +76,7 @@ struct ArrivalField {
 	ImageF sd;		// 形の符号つき距離（has_geom のときだけ）
 	Image<int16_t> gx, gy;
 	ImageF wall;	// 線画の線（出力の大きさ。無ければ空）。始点から先で線の所を埋めるのに使う
+	ImageF band;	// 輪郭を先に（S10）：縁の帯（1 = 帯。計算解像度の大きさ。使わなければ空）
 	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
 	AutoBridgeStats bridges;

@@ -12,8 +12,22 @@ struct Fill {
 	double duration = 1.0, start = 0.0, end = 0.0;
 	int repeat = 1;
 	double grow = 0.0, blur = 0.0, displace = 0.0, displace_size = 50.0;
+	bool keep_shape = false;
 	int blend = ui::kBlendNormal;
 	double opacity = 100.0;
+};
+
+// 塗り以外にプリセットが書く物（S10）。書かない物は初期値に戻す（前のプリセットの値を残さない）
+struct Look {
+	double wobble_amount = 0.0, wobble_size = 30.0, wobble_speed = 1.0;
+	double tip_width = 0.0, tip_size = 10.0, tip_angle = 45.0;
+	int tip_pattern = ui::kTipDots;
+	bool outline_first = false;
+	double outline_width = 6.0, outline_inner = 100.0;
+	int loop = ui::kLoopNone;
+	double loop_period = 2.0;
+	double line_width = 0.0, line_glow = 0.0, line_opacity = 100.0;
+	uint32_t line_color = 0xffffff;
 };
 
 struct Preset {
@@ -21,6 +35,7 @@ struct Preset {
 	int fill_count;
 	double edge_blur;
 	Fill fills[ui::kMaxFills];
+	Look look;
 };
 
 // 0番は「選んでください」（何もしない）
