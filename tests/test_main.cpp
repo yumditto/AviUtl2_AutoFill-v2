@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/float_pack.h"
@@ -17,6 +18,7 @@
 #include "core/bridge.h"
 #include "core/distance.h"
 #include "core/fill.h"
+#include "core/fill_plan.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/margin.h"
@@ -1063,7 +1065,7 @@ TEST(pipeline_parallel_same_result) {
 	CHECK(one.geom_half == many.geom_half);
 	CHECK(f1.map_half == f4.map_half);
 	CHECK(f1.shape_half == f4.shape_half && f1.bridge_half == f4.bridge_half);
-	CHECK(one.visible_t_max == many.visible_t_max && one.visible_t_min == many.visible_t_min);
+	CHECK(one.visible.t_max == many.visible.t_max && one.visible.t_min == many.visible.t_min && one.visible.f_min == many.visible.f_min && one.visible.all_reached == many.visible.all_reached);
 	CHECK(f1.bridges.components == 3 && f1.bridges.bridges == 2);
 	CHECK(af2::arrival_bytes(one) == static_cast<size_t>(w) * h * (4 + 4) * 2);
 	CHECK(af2::field_bytes(f1) == static_cast<size_t>(w) * h * (3 * 4 + 5 * 2));
@@ -1137,8 +1139,148 @@ TEST(pipeline_scale_keeps_units) {
 		CHECK(std::abs(ta - 155.0f) < 3.0f);
 		CHECK(std::abs(tb - ta) < 3.0f);
 		// 縁の薄いピクセル（F が小さい）の T は解像度で少し変わる。4%まで
-		CHECK(std::abs(o.visible_t_max - o1.visible_t_max) < 0.04f * o1.visible_t_max);
+		CHECK(std::abs(o.visible.t_max - o1.visible.t_max) < 0.04f * o1.visible.t_max);
 	}
+}
+
+// FMM の待ち行列（T の箱）：T がとても大きく散らばっても、順番どおりに全部届く
+TEST(fmm_wide_time_range) {
+	// 1列の道。速さが 1 と 1e-6 で交互に変わるので、T が 1 から 1e8 まで飛ぶ
+	const int n = 400;
+	af2::ImageF f(n, 1, 1.0f), t;
+	for (int x = 0; x < n; x++) f.at(x, 0) = x % 4 == 3 ? 1e-6f : 1.0f;
+	const auto st = af2::fast_marching(f, { af2::Source{ 0.5, 0.5, 0.0, 0.0 } }, t);
+	CHECK(st.known == n);
+	double sum = 0.0;
+	bool increasing = true;
+	for (int x = 1; x < n; x++) {
+		increasing = increasing && t.at(x, 0) > t.at(x - 1, 0);
+		sum += 1.0 / f.at(x, 0);
+	}
+	CHECK(increasing);
+	CHECK(std::abs(t.at(n - 1, 0) / sum - 1.0) < 0.35);	 // 2次精度なので、速さが急に変わる所では足し算と少しずれる
+	// ばらばらの速さ・たくさんの始点・始まる t の差が大きいとき：届いた所は、隣より早い理由がある（始点か、隣より遅い）
+	const int w = 90, h = 70;
+	af2::ImageF g(w, h), t2, init(w, h, af2::kNever);
+	uint32_t r = 12345;
+	auto rnd = [&] {
+		r = r * 1664525u + 1013904223u;
+		return static_cast<double>(r >> 8) / 16777216.0;
+	};
+	for (auto& v : g.pixels) v = rnd() < 0.2 ? 0.0f : static_cast<float>(std::pow(10.0, -6.0 * rnd()));
+	for (auto& v : init.pixels)
+		if (rnd() < 0.02) v = static_cast<float>(rnd() * 1e5);
+	const auto st2 = af2::fast_marching(g, {}, t2, &init);
+	bool ok = true;
+	int known = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const float v = t2.at(x, y);
+			if (v == af2::kNever) continue;
+			known++;
+			if (v == init.at(x, y)) continue;
+			ok = ok && v < init.at(x, y);
+			float m = af2::kNever;
+			for (auto [ox, oy] : { std::pair{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } })
+				if (t2.inside(x + ox, y + oy)) m = std::min(m, t2.at(x + ox, y + oy));
+			ok = ok && m <= v;
+		}
+	CHECK(ok);
+	CHECK(known == st2.known && known > 1000);
+}
+
+// 形の番号づけ（横の帯でつなぐ）：斜め・コの字・渦でも、つながった形は1つ
+TEST(bridge_components) {
+	auto count = [](const std::vector<std::string>& rows) {
+		af2::ImageF a(static_cast<int>(rows[0].size()), static_cast<int>(rows.size()), 0.0f);
+		for (int y = 0; y < a.height; y++)
+			for (int x = 0; x < a.width; x++) a.at(x, y) = rows[static_cast<size_t>(y)][static_cast<size_t>(x)] == '#' ? 1.0f : 0.0f;
+		std::vector<af2::Segment> segs;
+		const auto st = af2::auto_bridges(a, 0.0, segs);
+		CHECK(st.components <= 1 || st.bridges == st.components - 1);
+		return st.components;
+	};
+	CHECK(count({ "#...#", ".#.#.", "..#.." }) == 1);
+	CHECK(count({ "#.#.#", "#.#.#", "#####" }) == 1);
+	CHECK(count({ "#####", "#...#", "#.#.#", "#...#", "#####" }) == 2);
+	CHECK(count({ "#######", "......#", "#####.#", "#...#.#", "#.###.#", "#.....#", "#######" }) == 1);
+	CHECK(count({ "##..##", "......", "##..##" }) == 4);
+	CHECK(count({ "....", "....", "...." }) == 0);
+	CHECK(count({ "##.", "..#", "##." }) == 1);
+}
+
+TEST(visible_range_and_bands_full) {
+	af2::ImageF a(70, 70, 0.0f), t(70, 70, af2::kNever), f(70, 70, 1.0f);
+	CHECK(!af2::visible_range(a, t, f).all_reached);
+	for (int x = 10; x < 60; x++) {
+		a.at(x, 30) = 1.0f;
+		t.at(x, 30) = static_cast<float>(x);
+	}
+	t.at(0, 0) = 1e9f;	// 見えない所は数えない
+	f.at(20, 30) = 0.25f;
+	for (int threads : { 1, 4 }) {
+		const auto r = af2::visible_range(a, t, f, threads);
+		CHECK(r.t_min == 10.0f && r.t_max == 59.0f && r.f_min == 0.25f && r.all_reached);
+	}
+	const auto r = af2::visible_range(a, t, f);
+	CHECK(!af2::bands_full({ { 60.0f, -1e30f } }, r, 0.5));
+	CHECK(af2::bands_full({ { 63.5f, -1e30f } }, r, 0.5));	 // (63.5 − 59) × 0.25 ≧ 0.5 + 0.5
+	CHECK(!af2::bands_full({ { 63.5f, 1.0f } }, r, 0.5));	 // 後ろがある帯は覆わない
+	CHECK(af2::bands_full({ { 5.0f, 1.0f }, { 1e30f, -1e30f } }, r, 100.0));
+	a.at(5, 5) = 1.0f;	// 届かない所
+	CHECK(!af2::visible_range(a, t, f).all_reached);
+}
+
+// 描く塗りを減らしても、重ねた結果が変わらない
+TEST(plan_fills_cases) {
+	auto fill = [](int index, bool full) {
+		af2::PlanFill p;
+		p.index = index;
+		p.opaque = p.started = true;
+		p.full = full;
+		return p;
+	};
+	using V = std::vector<int>;
+	// 全部を覆う塗りの下は描かない
+	CHECK((af2::plan_fills({ fill(0, true), fill(1, true), fill(2, false) }, true).draw == V{ 1, 2 }));
+	auto top = fill(1, true);
+	for (int k = 0; k < 6; k++) {
+		auto p = top;
+		if (k == 0) p.opacity = 0.9f;
+		if (k == 1) p.opaque = false;
+		if (k == 2) p.blend = af2::Blend::Add;
+		if (k == 3) p.blur = 3.0;
+		if (k == 4) p.grow = -2.0;
+		if (k == 5) p.grow = 2.0;  // 縁の薄い画素が拡大の量で薄くなる
+		CHECK((af2::plan_fills({ fill(0, true), p }, true).draw == V{ 0, 1 }));
+	}
+	// 下の塗りが形の外に出るなら残す。形を保つなら隠れる
+	auto wide = fill(0, false);
+	wide.grow = 5.0;
+	CHECK((af2::plan_fills({ wide, top }, true).draw == V{ 0, 1 }));
+	wide.keep_shape = true;
+	CHECK((af2::plan_fills({ wide, top }, true).draw == V{ 1 }));
+	// 届かない所があるとき、色を運ぶ塗り（ぼかし・ディスプレイス）は残す
+	auto moved = fill(0, false);
+	moved.keep_shape = true;
+	moved.displace = 4.0;
+	CHECK((af2::plan_fills({ moved, top }, false).draw == V{ 0, 1 }));
+	CHECK((af2::plan_fills({ moved, top }, true).draw == V{ 1 }));
+	// 始まっていない塗りは描かない。ステンシルは下を消すので残す。下が無いシルエット・ステンシルは描かない
+	auto wait = fill(1, false);
+	wait.started = false;
+	CHECK((af2::plan_fills({ fill(0, false), wait }, true).draw == V{ 0 }));
+	wait.blend = af2::Blend::Stencil;
+	CHECK((af2::plan_fills({ fill(0, false), wait }, true).draw == V{ 0, 1 }));
+	CHECK(af2::plan_fills({ wait }, true).draw.empty());
+	// 元画像のまま
+	auto src = fill(0, true);
+	src.original = true;
+	CHECK(af2::plan_fills({ src }, true).source_only);
+	CHECK(af2::plan_fills({ fill(1, false), src }, true).source_only);
+	CHECK(!af2::plan_fills({ src }, false).source_only);
+	CHECK(!af2::plan_fills({ src, fill(1, false) }, true).source_only);
+	CHECK(!af2::plan_fills({ fill(0, true) }, true).source_only);
 }
 
 int main() {

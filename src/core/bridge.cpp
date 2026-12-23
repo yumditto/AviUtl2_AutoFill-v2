@@ -18,40 +18,6 @@ Image<uint8_t> shape_mask(const ImageF& alpha) {
 	return m;
 }
 
-// 8近傍でつながった形に番号をつける（形でない所は −1）。戻り値は形の数
-int label_components(const Image<uint8_t>& mask, std::vector<int32_t>& label) {
-	const int w = mask.width, h = mask.height;
-	label.assign(mask.pixels.size(), -1);
-	int count = 0;
-	std::vector<int32_t> stack;
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			const size_t i = mask.index(x, y);
-			if (!mask.pixels[i] || label[i] >= 0) continue;
-			label[i] = count;
-			stack.push_back(static_cast<int32_t>(i));
-			while (!stack.empty()) {
-				const int32_t p = stack.back();
-				stack.pop_back();
-				const int px = p % w, py = p / w;
-				for (int dy = -1; dy <= 1; dy++) {
-					for (int dx = -1; dx <= 1; dx++) {
-						const int qx = px + dx, qy = py + dy;
-						if (!mask.inside(qx, qy)) continue;
-						const size_t q = mask.index(qx, qy);
-						if (mask.pixels[q] && label[q] < 0) {
-							label[q] = count;
-							stack.push_back(static_cast<int32_t>(q));
-						}
-					}
-				}
-			}
-			count++;
-		}
-	}
-	return count;
-}
-
 struct UnionFind {
 	std::vector<int> parent;
 	explicit UnionFind(int n) : parent(static_cast<size_t>(n)) { std::iota(parent.begin(), parent.end(), 0); }
@@ -62,6 +28,10 @@ struct UnionFind {
 		}
 		return a;
 	}
+	int add() {
+		parent.push_back(static_cast<int>(parent.size()));
+		return parent.back();
+	}
 	bool unite(int a, int b) {
 		a = find(a);
 		b = find(b);
@@ -70,6 +40,48 @@ struct UnionFind {
 		return true;
 	}
 };
+
+// 8近傍でつながった形に番号をつける（形でない所は −1）。戻り値は形の数
+// 番号は、上の行から左から見て最初に出てきた順。横に続く所を1つの帯として、上の行の帯とつなぐ
+int label_components(const Image<uint8_t>& mask, std::vector<int32_t>& label) {
+	const int w = mask.width, h = mask.height;
+	struct Run {
+		int y, x0, x1;	// [x0, x1)
+	};
+	std::vector<Run> runs;
+	UnionFind uf(0);
+	size_t prev0 = 0, prev1 = 0;  // 上の行の帯の範囲
+	for (int y = 0; y < h; y++) {
+		const uint8_t* m = &mask.pixels[static_cast<size_t>(y) * w];
+		const size_t cur0 = runs.size();
+		size_t p = prev0;
+		for (int x = 0; x < w;) {
+			if (!m[x]) {
+				x++;
+				continue;
+			}
+			const int x0 = x;
+			while (x < w && m[x]) x++;
+			const int id = uf.add();
+			runs.push_back(Run{ y, x0, x });
+			// 斜めも隣なので、1px 広げて重なる帯とつなぐ
+			while (p < prev1 && runs[p].x1 < x0) p++;
+			for (size_t q = p; q < prev1 && runs[q].x0 <= x; q++) uf.unite(static_cast<int>(q), id);
+		}
+		prev0 = cur0;
+		prev1 = runs.size();
+	}
+	label.assign(mask.pixels.size(), -1);
+	std::vector<int32_t> number(runs.size(), -1);
+	int count = 0;
+	for (size_t i = 0; i < runs.size(); i++) {
+		int32_t& n = number[static_cast<size_t>(uf.find(static_cast<int>(i)))];
+		if (n < 0) n = count++;
+		const Run& r = runs[i];
+		std::fill_n(&label[static_cast<size_t>(r.y) * w + r.x0], static_cast<size_t>(r.x1 - r.x0), n);
+	}
+	return count;
+}
 
 } // namespace
 
@@ -114,7 +126,7 @@ AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vect
 	};
 	std::unordered_map<uint64_t, Gap> best;
 	auto consider = [&](int32_t na, int32_t nb) {
-		if (na < 0 || nb < 0) return;
+		if (na == nb || na < 0 || nb < 0) return;
 		int a = label[static_cast<size_t>(na)], b = label[static_cast<size_t>(nb)];
 		if (a == b) return;
 		if (a > b) {
@@ -128,10 +140,10 @@ AutoBridgeStats auto_bridges(const ImageF& alpha, double max_distance, std::vect
 		if (it == best.end() || len < it->second.length) best[key] = Gap{ len, a, b, na, nb };
 	};
 	for (int y = 0; y < h; y++) {
+		const int32_t* n = &nearest.pixels[static_cast<size_t>(y) * w];
 		for (int x = 0; x < w; x++) {
-			const int32_t n0 = nearest.at(x, y);
-			if (x + 1 < w) consider(n0, nearest.at(x + 1, y));
-			if (y + 1 < h) consider(n0, nearest.at(x, y + 1));
+			if (x + 1 < w) consider(n[x], n[x + 1]);
+			if (y + 1 < h) consider(n[x], n[x + w]);
 		}
 	}
 	std::vector<Gap> gaps;

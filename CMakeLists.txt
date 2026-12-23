@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.10.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.11.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -33,6 +33,7 @@ add_library(af2core STATIC
 	src/core/speed_map.cpp
 	src/core/bridge.cpp
 	src/core/fill.cpp
+	src/core/fill_plan.cpp
 	src/core/speed_table.cpp
 	src/core/pipeline.cpp
 	src/core/resample.cpp
@@ -197,6 +198,7 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/presets.cpp
 		src/plugin/anchors.cpp
 		src/plugin/gpu.cpp
+		src/plugin/gpu_cache.cpp
 		src/plugin/diag.cpp
 		src/plugin/engine.cpp
 		src/plugin/log.cpp

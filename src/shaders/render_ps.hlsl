@@ -221,6 +221,8 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	uint uw, uh;
 	src.GetDimensions(uw, uh);
 	int w = int(uw), h = int(uh);
+	// 形を保つ塗りは、元画像が透明な所に何も描かない（ずらした先が形の中でも、縁の外にはみ出さないように）
+	if (keep_shape != 0 && c.a <= 0.0) return float4(0, 0, 0, 0);
 	int2 q = p.xy;
 	if (displace > 0.0) {
 		float2 x = (pos.xy - float2(float(w), float(h)) * 0.5) / max(displace_size, 1.0);

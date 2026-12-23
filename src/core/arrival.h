@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/fill_plan.h"
 #include "core/fmm.h"
 #include "core/image.h"
 
@@ -33,5 +34,7 @@ void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t);
 
 // 見えている所（A > 0）で届いた T の最小（グラデーションのフィット）。届いた所が無ければ0
 float visible_t_min(const ImageF& alpha, const ImageF& t);
+// 上の2つと F の範囲、全部届いたかを1回で調べる（描く塗りを減らすのに使う。src/core/fill_plan.h）
+VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& speed, int threads = 1);
 
 } // namespace af2

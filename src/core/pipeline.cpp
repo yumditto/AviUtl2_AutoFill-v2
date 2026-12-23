@@ -196,9 +196,12 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	tm.add("境界の拡張", ms_since(t0));
 
 	// 速度マップ（形だけで決まる。橋と並べて動かす）
+	const bool any_map = in.map_border || in.map_flow || in.map_turbulence || !in.map_layer.empty() || !in.map_image.empty();
 	const int map_threads = std::max(threads / 2, 1);
+	const int bridge_threads = any_map || f.has_geom ? map_threads : threads;  // 並べて動く物が無ければ全部使う
 	ImageF m;
-	auto map_task = run_task(threads, [&] {
+	auto map_task = run_task(any_map ? threads : 1, [&] {
+		if (!any_map) return;
 		const auto t1 = Clock::now();
 		ImageF map;
 		if (in.map_border) {
@@ -210,7 +213,7 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 			multiply_into(m, map);
 		}
 		if (in.map_turbulence) {
-			turbulence_map(w, h, in.turbulence, map);
+			turbulence_map(w, h, in.turbulence, map, map_threads);
 			multiply_into(m, map);
 		}
 		if (!in.map_layer.empty()) {
@@ -227,7 +230,7 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	f.bridges = AutoBridgeStats{};
 	if (in.bridge_auto) {
 		std::vector<Segment> segs;
-		f.bridges = auto_bridges(shape, in.bridge_max_distance, segs, map_threads);
+		f.bridges = auto_bridges(shape, in.bridge_max_distance, segs, bridge_threads);
 		draw_segments(segs, in.bridge_thickness, bridge);
 	}
 	if (!in.bridge_lines.empty()) draw_segments(in.bridge_lines, in.bridge_thickness, bridge);
@@ -256,7 +259,7 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	}
 
 	map_task.get();
-	apply_speed_map(f.speed, m, in.map_influence);
+	apply_speed_map(f.speed, m, in.map_influence, threads);
 
 	// 確認表示用の half（出力の大きさ）。表示・下地で使うときだけ作る
 	f.shape_half.clear();
@@ -292,7 +295,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		np.offset_x *= r;
 		np.offset_y *= r;
 		auto sec_to_t = [&](double sec) { return in.sec_to_t(sec) * r; };
-		noise_seeds(cw, ch, np, sec_to_t, initial, strength);
+		noise_seeds(cw, ch, np, sec_to_t, initial, strength, threads);
 	} else if (in.source == SourceKind::Layer && !in.layer_value.empty()) {
 		const ImageF lv = r == 1.0 ? in.layer_value
 								   : resize_image(in.layer_value, scaled_size(in.layer_value.width, r), scaled_size(in.layer_value.height, r));
@@ -356,8 +359,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	});
 	t0 = Clock::now();
 	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha);
-	out.visible_t_max = visible_t_max(in.alpha, t);
-	out.visible_t_min = visible_t_min(in.alpha, t);
+	out.visible = visible_range(in.alpha, t, speed, threads);
 	tm.add("詰める", ms_since(t0));
 	ext_task.get();
 

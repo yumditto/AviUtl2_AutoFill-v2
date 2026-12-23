@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/bridge.h"
+#include "core/fill_plan.h"
 #include "core/fmm.h"
 #include "core/half.h"
 #include "core/image.h"
@@ -85,7 +86,7 @@ struct ArrivalField {
 
 struct ArrivalOutput {
 	PackedArrival packed;
-	float visible_t_max = 0.0f, visible_t_min = 0.0f;
+	VisibleRange visible;	  // 見えている所の T・F の範囲
 	std::vector<uint16_t> geom_half;  // R 符号つき距離、G/B 近い形へのずれ、A 延ばした T − 近い形の T（形の距離が無ければ空）
 	FmmStats fmm;
 	int moved = 0;	// 透明な所から動かした点の数

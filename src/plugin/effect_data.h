@@ -11,10 +11,12 @@
 #include <string>
 #include <vector>
 
+#include "core/fill_plan.h"
 #include "core/half.h"
 #include "core/pipeline.h"
 #include "core/progress_timeline.h"
 #include "core/speed_table.h"
+#include "gpu_cache.h"
 
 namespace af2 {
 
@@ -24,8 +26,8 @@ struct ArrivalCache {
 	bool valid = false;
 	int width = 0, height = 0;
 	PackedArrival packed;	   // GPU に送る形
-	float visible_t_max = 0;  // 見えている所の T の最大（進行度の100%）
-	float visible_t_min = 0;  // 見えている所の T の最小（グラデーションのフィット）
+	VisibleRange visible;	   // 見えている所の T・F の範囲（T の最大 = 進行度の100%、最小 = グラデーションのフィット）
+	gpu::CachedTexture packed_gpu, geom_gpu;  // packed と geom_half を GPU に置いた物
 	// 始点に関係しない途中の結果（点を動かしたときに使い回す。確認表示用の速度マップ・形・橋もここ）
 	ArrivalField field;
 	uint64_t field_key = 0;
