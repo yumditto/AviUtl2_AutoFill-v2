@@ -12,7 +12,7 @@ constexpr LPCWSTR kSrc = L"resource:af2_pad_src";
 bool pad_object(FILTER_PROC_VIDEO* video, int width, int height, int margin) {
 	if (margin <= 0 || width <= 0 || height <= 0) return true;
 	if (!video->copy_image_resource(kSrc, L"object")) {
-		log::warn(L"[AutoFill2] 余白：元画像のコピーに失敗");
+		log::warn(L"余白：元画像のコピーに失敗");
 		return false;
 	}
 	video->set_image_data(nullptr, width + margin * 2, height + margin * 2);
@@ -26,7 +26,7 @@ bool pad_object(FILTER_PROC_VIDEO* video, int width, int height, int margin) {
 	LPCWSTR resources[] = { kSrc };
 	bool ok = video->exec_pixelshader_data(g_pad_ps, static_cast<int>(sizeof(g_pad_ps)), L"object", resources, 1, &params,
 										   static_cast<int>(sizeof(params)), nullptr, nullptr);
-	if (!ok) log::warn(L"[AutoFill2] 余白：シェーダーの実行に失敗");
+	if (!ok) log::warn(L"余白：シェーダーの実行に失敗");
 	video->release_image_resource(kSrc);
 	return ok;
 }

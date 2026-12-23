@@ -301,7 +301,7 @@ int cmd_arrival_noise(int argc, char** argv) {
 	af2::speed_from_alpha(alpha, border, f);
 	af2::SpeedTable table;
 	table.build_constant(speed, fps, 1.0, static_cast<int>(fps * (seconds + 1)) + 1);
-	af2::noise_seeds(img.width, img.height, np, [&](double sec) { return table.t_at_sec(sec); }, init, strength);
+	af2::noise_seeds(alpha, np, [&](double sec) { return table.t_at_sec(sec); }, init, strength);
 	auto st = af2::fast_marching(f, {}, t, &init);
 	std::printf("%dx%d ノイズ始点 届いた %d px、Tの最大 %.1f\n", img.width, img.height, st.known, st.t_max);
 	return write_outputs(img, alpha, t, f, &strength, argv[3], table, seconds, true) ? 0 : 1;
@@ -629,6 +629,7 @@ af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vect
 	const float t_now = static_cast<float>(sc.table.t_at_sec(now_sec));
 	auto t_of_sec = [&](double sec) { return sec >= now_sec - 1e-9 ? static_cast<double>(t_now) : sc.table.t_at_sec(sec); };
 	std::vector<af2::Rgba> acc(static_cast<size_t>(w) * h, af2::Rgba{ 0, 0, 0, 0 });
+	std::vector<af2::Rgba> spill = acc;	 // 形の外に出る塗りだけの重ね（engine.cpp と同じ）
 	for (const auto& fl : fills) {
 		const auto bands = af2::make_bands(now_sec, fl.start, fl.end, fl.repeat, fl.duration, t_of_sec);
 		std::vector<float> lut;
@@ -688,23 +689,21 @@ af2::ImageRgba8 render_fills(const CpuScene& sc, double now_sec, const std::vect
 				for (auto& c : ch) af2::blur(c, fl.blur);
 			}
 		}
-		for (size_t i = 0; i < acc.size(); i++)
-			acc[i] = af2::blend(acc[i], af2::Rgba{ ch[0].pixels[i], ch[1].pixels[i], ch[2].pixels[i], ch[3].pixels[i] }, fl.blend, fl.opacity);
+		const bool outside = !fl.keep_shape && (fl.grow > 0.0 || fl.blur > 0.0);
+		for (size_t i = 0; i < acc.size(); i++) {
+			const af2::Rgba layer{ ch[0].pixels[i], ch[1].pixels[i], ch[2].pixels[i], ch[3].pixels[i] };
+			acc[i] = af2::blend(acc[i], layer, fl.blend, fl.opacity);
+			if (outside || fl.blend == af2::Blend::Stencil) spill[i] = af2::blend(spill[i], outside ? layer : af2::Rgba{ 0, 0, 0, 0 }, fl.blend, fl.opacity);
+		}
 	}
 	af2::ImageRgba8 out(w, h);
 	auto c8 = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
-	double max_grow = 0.0;
-	for (const auto& fl : fills)
-		if (!fl.keep_shape) max_grow = std::max(max_grow, fl.grow);
 	for (size_t i = 0; i < acc.size(); i++) {
 		af2::Rgba o = acc[i];
-		// final_ps と同じ：元画像のアルファを最後に掛ける
-		const float a0 = sc.alpha.pixels[i];
-		if (a0 > 0.0f) {
-			const float halo = max_grow > 0.0 ? std::clamp(static_cast<float>(max_grow) - sc.sd.pixels[i] + 0.5f, 0.0f, 1.0f) : 0.0f;
-			const float k = std::max(a0, halo);
-			o = af2::Rgba{ o.r * k, o.g * k, o.b * k, o.a * k };
-		}
+		// final_ps と同じ：縁のピクセルは、アルファの分が全部の塗り、残りが形の外に出る塗りだけ
+		const float a0 = sc.alpha.pixels[i], a1 = 1.0f - a0;
+		const af2::Rgba& e = spill[i];
+		o = af2::Rgba{ o.r * a0 + e.r * a1, o.g * a0 + e.g * a1, o.b * a0 + e.b * a1, o.a * a0 + e.a * a1 };
 		if (under_input) {
 			const auto& p = sc.img.pixels[i];
 			const float a = p.a / 255.0f;

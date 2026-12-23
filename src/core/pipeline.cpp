@@ -310,6 +310,8 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	ImageF initial, strength;
 	std::vector<Source> sources;
 	out.moved = 0;
+	// 始点を画像の値で決めるときの、形（計算解像度の大きさ）
+	auto shape_alpha = [&] { return r == 1.0 ? in.alpha : resize_image(in.alpha, cw, ch, threads); };
 	const bool split = !f.part.empty();	 // かたまりごと（S12）
 	if (in.source == SourceKind::Noise) {
 		NoiseSeedParams np = in.noise;
@@ -317,7 +319,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		np.offset_x *= r;
 		np.offset_y *= r;
 		auto sec_to_t = [&](double sec) { return in.sec_to_t(sec) * r; };
-		noise_seeds(cw, ch, np, sec_to_t, initial, strength, threads);
+		noise_seeds(shape_alpha(), np, sec_to_t, initial, strength, threads);
 	} else if (in.source == SourceKind::Layer && !in.layer_value.empty()) {
 		const ImageF lv = r == 1.0 ? in.layer_value
 								   : resize_image(in.layer_value, scaled_size(in.layer_value.width, r), scaled_size(in.layer_value.height, r));
@@ -325,7 +327,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	} else if (in.source == SourceKind::Brightness && !in.source_value.empty()) {
 		const ImageF sv = r == 1.0 ? in.source_value : resize_image(in.source_value, cw, ch, threads);
 		auto sec_to_t = [&](double sec) { return in.sec_to_t(sec) * r; };
-		value_seeds(sv, in.value_duration, in.value_contrast, in.value_invert, sec_to_t, initial, strength);
+		value_seeds(sv, shape_alpha(), in.value_duration, in.value_contrast, in.value_invert, sec_to_t, initial, strength);
 	} else if (in.source == SourceKind::Edge) {
 		edge_seeds(f.reach, in.edge_mode, in.edge_angle, initial, strength, split);
 	} else if (in.source == SourceKind::Points) {

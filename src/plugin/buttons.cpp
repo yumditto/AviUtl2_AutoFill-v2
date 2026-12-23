@@ -30,12 +30,12 @@ struct Target {
 // 押されたエフェクトと線データを読む。読めなければ false
 bool read_lines(const wchar_t* label, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, Target& target, ui::BridgeLines& lines) {
 	if (!edit || !object || !edit->find_effect || !edit->get_effect_data_value || !edit->set_effect_data_value) {
-		log::warn(L"[AutoFill2] ボタン「%ls」：編集の関数が使えない", label);
+		log::warn(L"ボタン「%ls」：編集の関数が使えない", label);
 		return false;
 	}
 	target.effect = edit->find_effect(object, effect);
 	if (!target.effect) {
-		log::warn(L"[AutoFill2] ボタン「%ls」：エフェクト\"%ls\"が見つからない", label, effect ? effect : L"(null)");
+		log::warn(L"ボタン「%ls」：エフェクト\"%ls\"が見つからない", label, effect ? effect : L"(null)");
 		return false;
 	}
 	for (LPCWSTR name : kDataNames) {
@@ -47,20 +47,20 @@ bool read_lines(const wchar_t* label, EDIT_SECTION* edit, OBJECT_HANDLE object, 
 			edit->get_effect_data_value(target.effect, name, &lines, sizeof(lines));
 			lines.count = std::clamp(lines.count, 0, ui::BridgeLines::kMaxLines);
 		}
-		log::info(L"[AutoFill2] ボタン「%ls」：線データ（\"%ls\"、%d バイト）を読んだ。線の数=%d", label, name, size, lines.count);
+		log::verbose(L"ボタン「%ls」：線データ（\"%ls\"、%d バイト）を読んだ。線の数=%d", label, name, size, lines.count);
 		return true;
 	}
 	// まだ一度も保存されていないときは大きさ0かもしれない（未確認）。そのときは設定名そのままで書く
 	target.name = kDataNames[0];
 	lines = ui::BridgeLines{};
-	log::info(L"[AutoFill2] ボタン「%ls」：線データを読めなかった（空として扱う）", label);
+	log::verbose(L"ボタン「%ls」：線データを読めなかった（空として扱う）", label);
 	return true;
 }
 
 void write_lines(const wchar_t* label, EDIT_SECTION* edit, const Target& target, ui::BridgeLines& lines) {
 	const bool ok = edit->set_effect_data_value(target.effect, target.name, &lines, sizeof(lines));
-	if (ok) log::info(L"[AutoFill2] ボタン「%ls」：線データを書いた（\"%ls\"）。線の数=%d", label, target.name, lines.count);
-	else log::warn(L"[AutoFill2] ボタン「%ls」：線データを書けなかった（\"%ls\"）", label, target.name);
+	if (ok) log::verbose(L"ボタン「%ls」：線データを書いた（\"%ls\"）。線の数=%d", label, target.name, lines.count);
+	else log::warn(L"ボタン「%ls」：線データを書けなかった（\"%ls\"）", label, target.name);
 }
 
 } // namespace
@@ -70,7 +70,7 @@ void on_add_bridge_line(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect
 	ui::BridgeLines lines;
 	if (!read_lines(L"線を追加", edit, object, effect, target, lines)) return;
 	if (lines.count >= ui::BridgeLines::kMaxLines) {
-		log::warn(L"[AutoFill2] ボタン「線を追加」：線は%d本までです", ui::BridgeLines::kMaxLines);
+		log::warn(L"ボタン「線を追加」：線は%d本までです", ui::BridgeLines::kMaxLines);
 		return;
 	}
 	// 画像の中央付近に横向きの線。重ならないよう、本数に応じて少し下へずらす
@@ -85,7 +85,7 @@ void on_remove_bridge_line(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR eff
 	ui::BridgeLines lines;
 	if (!read_lines(L"線を削除", edit, object, effect, target, lines)) return;
 	if (lines.count <= 0) {
-		log::info(L"[AutoFill2] ボタン「線を削除」：消す線がない");
+		log::info(L"ボタン「線を削除」：消す線がない");
 		return;
 	}
 	lines.count--;
@@ -151,13 +151,13 @@ struct Writer {
 		const char* cur = read(name, used);
 		if (!cur) {
 			failed++;
-			log::warn(L"[AutoFill2] プリセット：\"%ls\" を読めない", name);
+			log::warn(L"プリセット：\"%ls\" を読めない", name);
 			return;
 		}
 		if (edit->set_effect_item_value(effect, used, value.c_str())) ok++;
 		else {
 			failed++;
-			log::warn(L"[AutoFill2] プリセット：\"%ls\" に書けない（今の値 \"%hs\"、書こうとした値 \"%hs\"）", used, cur, value.c_str());
+			log::warn(L"プリセット：\"%ls\" に書けない（今の値 \"%hs\"、書こうとした値 \"%hs\"）", used, cur, value.c_str());
 		}
 	}
 	void track(FILTER_ITEM_TRACK* item, double value) {
@@ -169,13 +169,13 @@ struct Writer {
 		}
 		if (!logged_track) {
 			logged_track = true;
-			log::info(L"[AutoFill2] プリセット：トラックの今の値の形 \"%ls\" = \"%hs\"", used, cur);
+			log::verbose(L"プリセット：トラックの今の値の形 \"%ls\" = \"%hs\"", used, cur);
 		}
 		// 中間点や移動のあるトラック（値に , が入る）は書かない。数字1つを書いた瞬間に本体が落ちた（実機。docs/05 #25）
 		std::string c = cur;
 		if (c.find(',') != std::string::npos) {
 			skipped++;
-			log::warn(L"[AutoFill2] プリセット：\"%ls\" は中間点や移動があるので書かない（今の値 \"%hs\"）", used, cur);
+			log::warn(L"プリセット：\"%ls\" は中間点や移動があるので書かない（今の値 \"%hs\"）", used, cur);
 			return;
 		}
 		const size_t dot = c.find('.');
@@ -193,7 +193,7 @@ struct Writer {
 		}
 		if (!logged_select) {
 			logged_select = true;
-			log::info(L"[AutoFill2] プリセット：選択の今の値の形 \"%ls\" = \"%hs\"", used, cur);
+			log::verbose(L"プリセット：選択の今の値の形 \"%ls\" = \"%hs\"", used, cur);
 		}
 		// 数字なら値を、そうでなければ選択肢の名前を書く
 		bool number = *cur != 0;
@@ -218,7 +218,7 @@ struct Writer {
 		}
 		if (!logged_check) {
 			logged_check = true;
-			log::info(L"[AutoFill2] プリセット：チェックの今の値の形 \"%ls\" = \"%hs\"", used, cur);
+			log::verbose(L"プリセット：チェックの今の値の形 \"%ls\" = \"%hs\"", used, cur);
 		}
 		put(item->name, value ? "1" : "0");
 	}
@@ -231,7 +231,7 @@ struct Writer {
 		}
 		if (!logged_color) {
 			logged_color = true;
-			log::info(L"[AutoFill2] プリセット：色の今の値の形 \"%ls\" = \"%hs\"", used, cur);
+			log::verbose(L"プリセット：色の今の値の形 \"%ls\" = \"%hs\"", used, cur);
 		}
 		// 16進6桁（RRGGBB）のときだけ書く。ほかの形は分からないので書かない（未確認）
 		const size_t len = std::strlen(cur);
@@ -240,7 +240,7 @@ struct Writer {
 		// 8桁（アルファつき）は並び順が分からないので、不透明な白（ffffffff、順序によらない）のときだけ書く（未確認）
 		if (!hex || (len == 8 && ((rgb & 0xffffffu) != 0xffffffu || alpha != 255))) {
 			failed++;
-			log::warn(L"[AutoFill2] プリセット：色の形が分からないので書かない（\"%hs\"）", cur);
+			log::warn(L"プリセット：色の形が分からないので書かない（\"%hs\"）", cur);
 			return;
 		}
 		char buf[16];
@@ -256,16 +256,16 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	const auto& ui = ui::items();
 	const int index = ui.preset->value;
 	if (index <= 0 || index >= presets::count()) {
-		log::info(L"[AutoFill2] プリセット：種類を選んでから「適用」を押してください");
+		log::info(L"プリセット：種類を選んでから「適用」を押してください");
 		return;
 	}
 	if (!edit || !object || !edit->find_effect || !edit->get_effect_item_value || !edit->set_effect_item_value) {
-		log::warn(L"[AutoFill2] プリセット：編集の関数が使えない");
+		log::warn(L"プリセット：編集の関数が使えない");
 		return;
 	}
 	Writer w{ edit, edit->find_effect(object, effect) };
 	if (!w.effect) {
-		log::warn(L"[AutoFill2] プリセット：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
+		log::warn(L"プリセット：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
 		return;
 	}
 	const auto& p = presets::get(index);
@@ -338,7 +338,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.track(ui.light_streak_length, l.light_streak_length);
 	w.track(ui.light_streak_angle, l.light_streak_angle);
 	w.select(ui.light_streak_lines, l.light_streak_lines);
-	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
+	log::info(L"プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
 			  w.failed, w.skipped);
 }
 
@@ -348,12 +348,12 @@ void do_reset(int index, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effec
 	const ui::ResetGroup* g = ui::reset_group(index);
 	if (!g) return;
 	if (!edit || !object || !edit->find_effect || !edit->get_effect_item_value || !edit->set_effect_item_value) {
-		log::warn(L"[AutoFill2] 初期値に戻す：編集の関数が使えない");
+		log::warn(L"初期値に戻す：編集の関数が使えない");
 		return;
 	}
 	Writer w{ edit, edit->find_effect(object, effect) };
 	if (!w.effect) {
-		log::warn(L"[AutoFill2] 初期値に戻す：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
+		log::warn(L"初期値に戻す：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
 		return;
 	}
 	int skipped = 0;
@@ -368,7 +368,7 @@ void do_reset(int index, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effec
 				auto* item = static_cast<FILTER_ITEM_COLOR_LIST<ui::kGradientColors>*>(r.item);
 				LPCWSTR used = item->name;
 				const char* cur = w.read(item->name, used);
-				log::info(L"[AutoFill2] 初期値に戻す：グラデーションは戻さない（今の値の形 \"%ls\" = \"%hs\"）", used, cur ? cur : "(読めない)");
+				log::info(L"初期値に戻す：グラデーションは戻さない（今の値の形 \"%ls\" = \"%hs\"）", used, cur ? cur : "(読めない)");
 				skipped++;
 				break;
 			}
@@ -384,7 +384,7 @@ void do_reset(int index, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effec
 			}
 		}
 	}
-	log::info(L"[AutoFill2] 「%ls」を初期値に戻した：書けた %d 個、書けなかった %d 個、戻さない %d 個（中間点・移動のあるトラック %d 個を含む）", g->name, w.ok, w.failed, skipped + w.skipped, w.skipped);
+	log::info(L"「%ls」を初期値に戻した：書けた %d 個、書けなかった %d 個、戻さない %d 個（中間点・移動のあるトラック %d 個を含む）", g->name, w.ok, w.failed, skipped + w.skipped, w.skipped);
 }
 
 template <int N>

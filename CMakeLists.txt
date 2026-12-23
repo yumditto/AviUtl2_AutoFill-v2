@@ -1,14 +1,20 @@
 cmake_minimum_required(VERSION 3.21)
-project(AutoFill2 LANGUAGES CXX)
+project(Tsutau LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.13.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+# 公開名：ファイル名に使う英字と、画面とログに出す名前
+set(AF2_PRODUCT "Tsutau")
+set(AF2_PRODUCT_TITLE "ツタウ")
+# 版は aviutl2.toml の version に書く（ほかの場所には書かない）
+file(STRINGS aviutl2.toml AF2_TOML_VERSION REGEX "^version = \"")
+string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" AF2_TOML_VERSION "${AF2_TOML_VERSION}")
+set(AF2_VERSION "${AF2_TOML_VERSION}" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
-option(AF2_DIAG "S0の診断ログを入れる" ON)
+option(AF2_DIAG "SDK の動きを確かめる診断ログを入れる（開発用）" OFF)
 option(AF2_FAKE_SHADERS "fxc なしで中身のないシェーダーを入れる（コンパイル確認専用。動かない）" OFF)
 
 if(MSVC)
@@ -18,6 +24,8 @@ if(MSVC)
 else()
 	add_compile_options(-Wall -Wextra)
 endif()
+
+configure_file(src/plugin/version.h.in ${CMAKE_BINARY_DIR}/generated/af2_version.h @ONLY)
 
 #----------------------------------------------------------------------
 # core：OSに依存しない部分
@@ -121,8 +129,7 @@ if(AF2_BUILD_TESTS)
 		src/plugin/presets.cpp
 		src/plugin/log.cpp
 	)
-	target_include_directories(af2_items_check PRIVATE src src/plugin)
-	target_compile_definitions(af2_items_check PRIVATE AF2_DIAG=1)
+	target_include_directories(af2_items_check PRIVATE src src/plugin ${CMAKE_BINARY_DIR}/generated)
 	target_include_directories(af2_items_check SYSTEM PRIVATE third_party/aviutl2_sdk)
 	if(NOT WIN32)
 		target_include_directories(af2_items_check SYSTEM BEFORE PRIVATE tests/shim)
@@ -198,9 +205,7 @@ if(AF2_BUILD_PLUGIN)
 		list(APPEND AF2_SHADER_HEADERS ${out})
 	endforeach()
 
-	configure_file(src/plugin/version.h.in ${CMAKE_BINARY_DIR}/generated/af2_version.h @ONLY)
-
-	add_library(AutoFill2 SHARED
+	add_library(af2plugin SHARED
 		src/plugin/main.cpp
 		src/plugin/items.cpp
 		src/plugin/buttons.cpp
@@ -215,15 +220,16 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/proc_video.cpp
 		${AF2_SHADER_HEADERS}
 	)
-	target_include_directories(AutoFill2 PRIVATE
+	set_target_properties(af2plugin PROPERTIES OUTPUT_NAME ${AF2_PRODUCT} PREFIX "")
+	target_include_directories(af2plugin PRIVATE
 		src
 		${CMAKE_BINARY_DIR}/generated
 	)
 	# SDKのヘッダーの警告は出さない
-	target_include_directories(AutoFill2 SYSTEM PRIVATE third_party/aviutl2_sdk)
-	target_compile_definitions(AutoFill2 PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN AF2_DIAG=$<BOOL:${AF2_DIAG}>)
-	target_link_libraries(AutoFill2 PRIVATE af2core)
+	target_include_directories(af2plugin SYSTEM PRIVATE third_party/aviutl2_sdk)
+	target_compile_definitions(af2plugin PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN AF2_DIAG=$<BOOL:${AF2_DIAG}>)
+	target_link_libraries(af2plugin PRIVATE af2core)
 	if(MINGW)
-		target_link_options(AutoFill2 PRIVATE -static -static-libgcc -static-libstdc++)
+		target_link_options(af2plugin PRIVATE -static -static-libgcc -static-libstdc++)
 	endif()
 endif()

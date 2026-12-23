@@ -32,12 +32,12 @@ const wchar_t* format_name(DXGI_FORMAT f) {
 
 void log_texture(const wchar_t* label, ID3D11Texture2D* tex) {
 	if (!tex) {
-		log::info(L"[AutoFill2][診断] %ls：テクスチャを取得できない", label);
+		log::info(L"[診断] %ls：テクスチャを取得できない", label);
 		return;
 	}
 	D3D11_TEXTURE2D_DESC d{};
 	tex->GetDesc(&d);
-	log::info(L"[AutoFill2][診断] %ls：形式=%d %ls 大きさ=%ux%u 用途=%d Bind=0x%x", label, static_cast<int>(d.Format),
+	log::info(L"[診断] %ls：形式=%d %ls 大きさ=%ux%u 用途=%d Bind=0x%x", label, static_cast<int>(d.Format),
 			  format_name(d.Format), d.Width, d.Height, static_cast<int>(d.Usage), d.BindFlags);
 }
 
@@ -64,7 +64,7 @@ void test_hf64(FILTER_PROC_VIDEO* v) {
 	const LPCWSTR kIn = L"resource:af2_diag_hf_in";
 	const LPCWSTR kOut = L"resource:af2_diag_hf_out";
 	if (!v->set_image_resource_data(kIn, in.data(), N, 1, N * 8, INPUT_PIXEL_FORMAT::HF64)) {
-		log::info(L"[AutoFill2][診断] HF64：set_image_resource_data が失敗");
+		log::info(L"[診断] HF64：set_image_resource_data が失敗");
 		return;
 	}
 	log_texture(L"HF64で作ったリソース", v->get_image_resource_texture2d(kIn));
@@ -74,7 +74,7 @@ void test_hf64(FILTER_PROC_VIDEO* v) {
 	if (!v->exec_pixelshader_data(g_diag_probe_ps, static_cast<int>(sizeof(g_diag_probe_ps)), kOut, res, 1, nullptr, 0, nullptr,
 								  nullptr) ||
 		!v->get_image_resource_data(kOut, out.data(), N, 2, N * 8, OUTPUT_PIXEL_FORMAT::HF64)) {
-		log::info(L"[AutoFill2][診断] HF64：シェーダーの実行か読み戻しに失敗");
+		log::info(L"[診断] HF64：シェーダーの実行か読み戻しに失敗");
 		v->release_image_resource(kIn);
 		v->release_image_resource(kOut);
 		return;
@@ -92,24 +92,24 @@ void test_hf64(FILTER_PROC_VIDEO* v) {
 			first_bad = i;
 		}
 	}
-	log::info(L"[AutoFill2][診断] HF64（アルファ1）：完全一致 %d / %d（うち非正規化数 %d / 8）", exact, N - 1, denorm_ok);
+	log::info(L"[診断] HF64（アルファ1）：完全一致 %d / %d（うち非正規化数 %d / 8）", exact, N - 1, denorm_ok);
 	if (first_bad >= 0) {
 		const int i = first_bad;
-		log::info(L"[AutoFill2][診断]   最初の不一致 #%d：送った(%04x,%04x,%04x,%04x) 見えた(%04x,%04x,%04x,%04x)", i, in[i * 4], in[i * 4 + 1],
+		log::info(L"[診断]   最初の不一致 #%d：送った(%04x,%04x,%04x,%04x) 見えた(%04x,%04x,%04x,%04x)", i, in[i * 4], in[i * 4 + 1],
 				  in[i * 4 + 2], in[i * 4 + 3], out[i * 4], out[i * 4 + 1], out[i * 4 + 2], out[(N + i) * 4]);
 	}
 	const int k = N - 1;
-	log::info(L"[AutoFill2][診断] HF64で(0.5,0.5,0.5,0.5)を送る → シェーダーでは(%.3f,%.3f,%.3f,%.3f)（0.25なら乗算済みへ変換されている）",
+	log::info(L"[診断] HF64で(0.5,0.5,0.5,0.5)を送る → シェーダーでは(%.3f,%.3f,%.3f,%.3f)（0.25なら乗算済みへ変換されている）",
 			  half_to_float(out[k * 4]), half_to_float(out[k * 4 + 1]), half_to_float(out[k * 4 + 2]), half_to_float(out[(N + k) * 4]));
 	v->release_image_resource(kIn);
 	v->release_image_resource(kOut);
 }
 
 void run(FILTER_PROC_VIDEO* v) {
-	log::info(L"[AutoFill2][診断] 開始（S1の診断ビルド。Tの渡し方 docs/01 6章 を確かめる）");
+	log::info(L"[診断] 開始（S1の診断ビルド。Tの渡し方 docs/01 6章 を確かめる）");
 	log_texture(L"オブジェクトの画像", v->get_image_texture2d());
 	test_hf64(v);
-	log::info(L"[AutoFill2][診断] 終了");
+	log::info(L"[診断] 終了");
 }
 
 } // namespace
@@ -117,8 +117,6 @@ void run(FILTER_PROC_VIDEO* v) {
 void run_once(FILTER_PROC_VIDEO* video) {
 	static std::once_flag once;
 	std::call_once(once, [video] {
-		log::info(L"[AutoFill2] 本体のバージョン番号=%lu（InitializePlugin で受け取った値）、設定項目=%d個",
-				  static_cast<unsigned long>(g_host_version), ui::item_count());
 		run(video);
 	});
 }
@@ -128,7 +126,7 @@ void log_object_once(FILTER_PROC_VIDEO* video, bool* logged_flag) {
 	*logged_flag = true;
 	const auto* o = video->object;
 	const auto* s = video->scene;
-	log::info(L"[AutoFill2] オブジェクト：大きさ=%dx%d フレーム=%d/%d 時間=%.3f 開始フレーム(シーン基準)=%d フィルタオブジェクト=%ls 個別=%d/%d "
+	log::verbose(L"オブジェクト：大きさ=%dx%d フレーム=%d/%d 時間=%.3f 開始フレーム(シーン基準)=%d フィルタオブジェクト=%ls 個別=%d/%d "
 			  L"シーン=%dx%d %d/%d fps スレッド=%lu",
 			  o->width, o->height, o->frame, o->frame_total, o->time, o->frame_s, o->is_filter_object() ? L"はい" : L"いいえ",
 			  o->index, o->num, s->width, s->height, s->rate, s->scale, static_cast<unsigned long>(GetCurrentThreadId()));

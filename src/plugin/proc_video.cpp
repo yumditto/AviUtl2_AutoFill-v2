@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <exception>
+#include <mutex>
 
+#include "af2_version.h"
 #include "anchors.h"
 #include "core/margin.h"
 #include "diag.h"
@@ -20,6 +22,12 @@
 namespace af2 {
 
 bool proc_video(FILTER_PROC_VIDEO* video) {
+	// 困ったときに版が分かるよう、最初の描画で1回だけ出す
+	static std::once_flag version_logged;
+	std::call_once(version_logged, [] {
+		log::info(L"version %ls（本体のバージョン番号 %lu、設定項目 %d 個）", AF2_VERSION_STRING, static_cast<unsigned long>(g_host_version),
+				  ui::item_count());
+	});
 #if AF2_DIAG
 	diag::run_once(video);
 	if (auto* data = static_cast<EffectData*>(video->userdata)) {
@@ -58,7 +66,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 			if (data->last_margin != margin || data->last_margin_inputs != sum) {
 				data->last_margin = margin;
 				data->last_margin_inputs = sum;
-				log::info(L"[AutoFill2] 余白：%dpx（元の大きさ=%dx%d、塗りの数=%d、フィルタオブジェクト=%ls、ぼかし=塗り1 %.1f／2 %.1f／3 %.1f／4 %.1f／5 %.1f）",
+				log::verbose(L"余白：%dpx（元の大きさ=%dx%d、塗りの数=%d、フィルタオブジェクト=%ls、ぼかし=塗り1 %.1f／2 %.1f／3 %.1f／4 %.1f／5 %.1f）",
 						  margin, w, h, n, video->object->is_filter_object() ? L"はい" : L"いいえ", ui.fill[0].blur->value,
 						  ui.fill[1].blur->value, ui.fill[2].blur->value, ui.fill[3].blur->value, ui.fill[4].blur->value);
 			}
@@ -68,7 +76,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		try {
 			engine::render(video);
 		} catch (const std::exception&) {
-			log::warn(L"[AutoFill2] 描画を止めた（メモリ不足など）：%dx%d", w, h);
+			log::warn(L"描画を止めた（メモリ不足など）：%dx%d", w, h);
 		}
 	}
 

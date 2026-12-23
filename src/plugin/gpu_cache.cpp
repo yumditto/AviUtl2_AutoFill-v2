@@ -19,7 +19,7 @@ std::atomic<size_t> g_bytes{ 0 };
 std::atomic<int> g_state{ 0 };
 
 void give_up(const wchar_t* why) {
-	if (g_state.exchange(-1) != -1) log::warn(L"[AutoFill2] T を GPU に置いておけない（%ls）。毎フレーム送る", why);
+	if (g_state.exchange(-1) != -1) log::warn(L"T を GPU に置いておけない（%ls）。毎フレーム送る", why);
 }
 
 template <typename T>
@@ -114,7 +114,7 @@ bool send_cached(FILTER_PROC_VIDEO* v, LPCWSTR name, const std::vector<uint16_t>
 			c.reset();
 			return send();
 		}
-		if (g_state.exchange(1) == 0) log::info(L"[AutoFill2] T を GPU に置いて使い回す（%dx%d で中身が同じと確認）", w, h);
+		if (g_state.exchange(1) == 0) log::verbose(L"T を GPU に置いて使い回す（%dx%d で中身が同じと確認）", w, h);
 	}
 	return true;
 }

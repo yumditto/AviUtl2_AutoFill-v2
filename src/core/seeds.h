@@ -21,17 +21,19 @@ struct NoiseSeedParams {
 	uint32_t seed = 0;
 };
 
-// 画像の中心を(0,0)とするオブジェクト座標でノイズを読む
+// 画像の中心を(0,0)とするオブジェクト座標でノイズを読む。T₀ = t((いちばん高い値 − 値) × 持続時間)
+// いちばん高い値は、形の中（alpha ≧ 0.5）で探す。形の中のどこかが0秒なので、始まるまで待たない
 // threads：並列に使うスレッドの数（結果は同じ。sec_to_t は同時に呼ばれる）
-void noise_seeds(int width, int height, const NoiseSeedParams& p, const std::function<double(double)>& sec_to_t, ImageF& initial,
+void noise_seeds(const ImageF& alpha, const NoiseSeedParams& p, const std::function<double(double)>& sec_to_t, ImageF& initial,
 				 ImageF& strength, int threads = 1);
 
 // value：別レイヤーの値（0〜1）。中心を合わせて等倍で置く（決定事項）
 void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, ImageF& strength);
 
-// 明るさ始点（S9）：value（0〜1、元画像の明るさや色）が高い所ほど早く始まる。T₀ = t((1 − v') × 持続時間)
-// v' = コントラストを掛けた値（invert なら 1 − v を使う）。始点の強さは v'
-void value_seeds(const ImageF& value, double duration, double contrast_percent, bool invert,
+// 明るさ始点（S9）：value（0〜1、元画像の明るさや色）が高い所ほど早く始まる。T₀ = t((いちばん高い v' − v') × 持続時間)
+// v' = コントラストを掛けた値（invert なら 1 − v を使う）。始点の強さは v'。
+// alpha ≧ 0.5 の所だけを使う。いちばん高い所が0秒なので、暗い画像でも始まるまで待たない
+void value_seeds(const ImageF& value, const ImageF& alpha, double duration, double contrast_percent, bool invert,
 				 const std::function<double(double)>& sec_to_t, ImageF& initial, ImageF& strength);
 
 // 辺始点（S9）。alpha は通れる所（A ≧ 0.5 を形とする）

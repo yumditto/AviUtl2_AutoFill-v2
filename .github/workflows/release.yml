@@ -1,0 +1,68 @@
+# 配布用のリリースを作る。v1.0.0 のようなタグを付けると動く
+# 下書き（draft）で作るので、中身を見てから GitHub の画面で公開する
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  AU2_VERSION: "0.11.3"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: タグと aviutl2.toml の版が同じか見る
+        shell: pwsh
+        run: |
+          $base = [regex]::Match((Get-Content aviutl2.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ("v$base" -ne "$env:GITHUB_REF_NAME") {
+            Write-Error "タグ $env:GITHUB_REF_NAME と aviutl2.toml の版 $base が違います"
+            exit 1
+          }
+
+      - name: aviutl2-cli を入れる
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "au2"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $url = "https://github.com/sevenc-nanashi/aviutl2-cli/releases/download/$env:AU2_VERSION/au2-v$env:AU2_VERSION-x86_64-pc-windows-msvc.tgz"
+          Invoke-WebRequest -Uri $url -OutFile (Join-Path $dir "au2.tgz")
+          tar -xzf (Join-Path $dir "au2.tgz") -C $dir
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+      - name: ビルドとパッケージ（au2 release）
+        shell: pwsh
+        run: |
+          au2 release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem release
+
+      - name: パッケージの中身を見る
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $pkg = @(Get-ChildItem release -Filter *.au2pkg.zip)
+          if ($pkg.Count -ne 1) { Write-Error "パッケージが1つではありません"; exit 1 }
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($pkg[0].FullName)
+          $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+          $zip.Entries | ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.FullName }
+          $zip.Dispose()
+          foreach ($f in 'package.ini', 'package.txt', 'Plugin/Tsutau/Tsutau.auf2', 'Plugin/Tsutau/LICENSES.txt') {
+            if ($names -notcontains $f) { Write-Error "$f が入っていません"; exit 1 }
+          }
+
+      - name: 下書きのリリースを作る
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem release -Filter *.au2pkg.zip | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME $files --draft --verify-tag --title "ツタウ $env:GITHUB_REF_NAME" --notes-file docs/release_notes.md
+          if ($LASTEXITCODE -ne 0) { exit 1 }

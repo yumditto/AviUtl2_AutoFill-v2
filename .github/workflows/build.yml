@@ -44,7 +44,10 @@ jobs:
         shell: pwsh
         run: |
           $sha = "${{ github.event.pull_request.head.sha || github.sha }}".Substring(0, 7)
-          "version=0.13.0-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # 版は aviutl2.toml に1か所だけ書く
+          $base = [regex]::Match((Get-Content aviutl2.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if (-not $base) { exit 1 }
+          "version=$base-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: ビルドとパッケージ（au2 release）
         shell: pwsh
@@ -53,8 +56,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem release
 
+      - name: パッケージの中身を見る
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $pkg = @(Get-ChildItem release -Filter *.au2pkg.zip)
+          if ($pkg.Count -ne 1) { Write-Error "パッケージが1つではありません"; exit 1 }
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($pkg[0].FullName)
+          $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+          $zip.Entries | ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.FullName }
+          $zip.Dispose()
+          foreach ($f in 'package.ini', 'package.txt', 'Plugin/Tsutau/Tsutau.auf2', 'Plugin/Tsutau/LICENSES.txt') {
+            if ($names -notcontains $f) { Write-Error "$f が入っていません"; exit 1 }
+          }
+
       - uses: actions/upload-artifact@v7
         with:
-          name: AutoFill2-v${{ steps.ver.outputs.version }}
+          name: Tsutau-v${{ steps.ver.outputs.version }}
           path: release/*.au2pkg.zip
           if-no-files-found: error
