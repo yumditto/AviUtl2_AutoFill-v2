@@ -289,7 +289,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
-	// 塗り以外の見た目（S10・S12）。プリセットで使わない物は初期値に戻す
+	// 塗り以外の見た目（S10〜S13）。プリセットで使わない物は初期値に戻す
 	const auto& l = p.look;
 	w.track(ui.wobble_amount, l.wobble_amount);
 	w.track(ui.wobble_size, l.wobble_size);
@@ -320,6 +320,24 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.track(ui.gloss_round, l.gloss_round);
 	w.track(ui.gloss_angle, l.gloss_angle);
 	w.track(ui.gloss_shine, l.gloss_shine);
+	w.track(ui.gloss_clear, l.gloss_clear);
+	w.track(ui.gloss_refract, l.gloss_refract);
+	w.track(ui.light_amount, l.light_amount);
+	w.select(ui.light_front, l.light_front);
+	w.color(ui.light_core, l.light_core);
+	w.select(ui.light_tint, l.light_tint);
+	w.color(ui.light_color, l.light_color);
+	w.track(ui.light_width, l.light_width);
+	w.track(ui.light_tail, l.light_tail);
+	w.track(ui.light_spread, l.light_spread);
+	w.track(ui.light_spill, l.light_spill);
+	w.track(ui.light_spark, l.light_spark);
+	w.track(ui.light_spark_size, l.light_spark_size);
+	w.track(ui.light_spark_speed, l.light_spark_speed);
+	w.track(ui.light_streak, l.light_streak);
+	w.track(ui.light_streak_length, l.light_streak_length);
+	w.track(ui.light_streak_angle, l.light_streak_angle);
+	w.select(ui.light_streak_lines, l.light_streak_lines);
 	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
 			  w.failed, w.skipped);
 }

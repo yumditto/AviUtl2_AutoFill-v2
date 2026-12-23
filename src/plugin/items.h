@@ -37,6 +37,11 @@ enum Blend {
 enum Composite { kCompositeNone = 0, kCompositeInput = 1, kCompositeSpeedMap = 2 };
 enum Resolution { kResHalf = 0, kResFull = 1, kResDouble = 2 };
 enum OutputMode { kOutputResult = 0, kOutputMask = 1, kOutputMaskBlack = 2 };
+// 先端の光（S13）：どの先端を光らせるか、光の色
+enum LightFront { kFrontNow = 0, kFrontAll = 1, kFrontFill1 = 2 };
+enum LightTint { kTintColor = 0, kTintFill = 1 };
+// 液体が透ける物（S13）：後ろの画面を読んで曲げる／透かすだけ
+enum LiquidBack { kBackScreen = 0, kBackNone = 1 };
 enum LoopMode { kLoopNone = 0, kLoopRepeat = 1, kLoopPingPong = 2 };
 // core/fill.h の TipPattern と同じ番号
 enum TipPatternUi { kTipDots = 0, kTipDither = 1, kTipLines = 2 };
@@ -122,7 +127,7 @@ struct Items {
 	FILTER_ITEM_TRACK* value_duration;
 	FILTER_ITEM_TRACK* value_contrast;
 	FILTER_ITEM_CHECK* value_invert;
-	// かたまりごと（S12）
+	// 分割ディレイ（S12）
 	FILTER_ITEM_CHECK* parts_on;
 	FILTER_ITEM_TRACK* part_delay;
 	FILTER_ITEM_SELECT* part_order;
@@ -179,6 +184,25 @@ struct Items {
 	// 塗り1〜5
 	FillItems fill[kMaxFills];
 
+	// 先端の光（S13）
+	FILTER_ITEM_TRACK* light_amount;
+	FILTER_ITEM_SELECT* light_front;
+	FILTER_ITEM_COLOR* light_core;
+	FILTER_ITEM_SELECT* light_tint;
+	FILTER_ITEM_COLOR* light_color;
+	FILTER_ITEM_TRACK* light_width;
+	FILTER_ITEM_TRACK* light_tail;
+	FILTER_ITEM_TRACK* light_spread;
+	FILTER_ITEM_TRACK* light_spill;
+	FILTER_ITEM_TRACK* light_spark;
+	FILTER_ITEM_TRACK* light_spark_size;
+	FILTER_ITEM_TRACK* light_spark_speed;
+	FILTER_ITEM_TRACK* light_streak;
+	FILTER_ITEM_TRACK* light_streak_length;
+	FILTER_ITEM_TRACK* light_streak_angle;
+	FILTER_ITEM_SELECT* light_streak_lines;
+	FILTER_ITEM_TRACK* light_seed;
+
 	// 先端のゆらぎ（S9）
 	FILTER_ITEM_TRACK* wobble_amount;
 	FILTER_ITEM_TRACK* wobble_size;
@@ -208,11 +232,14 @@ struct Items {
 	FILTER_ITEM_TRACK* water_mottle;
 	FILTER_ITEM_TRACK* water_size;
 	FILTER_ITEM_TRACK* water_seed;
-	// 液体のつや（S12）
+	// 液体（S12。透明度・屈折は S13）
 	FILTER_ITEM_TRACK* gloss_amount;
 	FILTER_ITEM_TRACK* gloss_round;
 	FILTER_ITEM_TRACK* gloss_angle;
 	FILTER_ITEM_TRACK* gloss_shine;
+	FILTER_ITEM_TRACK* gloss_clear;
+	FILTER_ITEM_TRACK* gloss_refract;
+	FILTER_ITEM_SELECT* gloss_back;
 
 	// 全体
 	FILTER_ITEM_TRACK* edge_blur;

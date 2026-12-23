@@ -12,7 +12,7 @@ struct Fill {
 	double duration = 1.0, start = 0.0, end = 0.0;
 	int repeat = 1;
 	double grow = 0.0, blur = 0.0, displace = 0.0, displace_size = 50.0;
-	bool keep_shape = false;
+	bool keep_shape = true;
 	int blend = ui::kBlendNormal;
 	double opacity = 100.0;
 };
@@ -32,6 +32,14 @@ struct Look {
 	double warp_amount = 0.0, warp_width = 120.0, warp_size = 30.0, warp_speed = 1.0;
 	double water_amount = 0.0, water_bleed = 8.0, water_pool = 8.0, water_mottle = 50.0, water_size = 40.0;
 	double gloss_amount = 0.0, gloss_round = 13.0, gloss_angle = -127.0, gloss_shine = 95.0;
+	// S13
+	double gloss_clear = 0.0, gloss_refract = 0.0;
+	double light_amount = 0.0, light_width = 3.0, light_tail = 40.0, light_spread = 40.0, light_spill = 100.0;
+	int light_front = ui::kFrontNow, light_tint = ui::kTintColor;
+	uint32_t light_core = 0xffffff, light_color = 0x40a0ff;
+	double light_spark = 30.0, light_spark_size = 12.0, light_spark_speed = 1.0;
+	double light_streak = 0.0, light_streak_length = 80.0, light_streak_angle = 0.0;
+	int light_streak_lines = 1;
 };
 
 struct Preset {

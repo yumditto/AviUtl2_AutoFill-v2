@@ -37,10 +37,14 @@
 #include "readback.h"
 #include "shaders/blur_ps.h"
 #include "shaders/composite_ps.h"
+#include "shaders/down_ps.h"
 #include "shaders/final_ps.h"
+#include "shaders/glow_ps.h"
+#include "shaders/light_ps.h"
 #include "shaders/look_ps.h"
 #include "shaders/render_ps.h"
 #include "shaders/slope_ps.h"
+#include "shaders/streak_ps.h"
 #include "shaders/warp_ps.h"
 
 namespace af2::engine {
@@ -153,7 +157,19 @@ struct Settings {
 	} water;
 	struct {
 		double amount = 0.0, round = 13.0, angle = -127.0, shine = 0.95;
+		double clear = 0.0, refract = 0.0;	// 透明度（0〜1）、屈折（px）。S13
+		int back = ui::kBackScreen;
 	} gloss;
+	// 先端の光（S13）。amount が0なら使わない
+	struct {
+		double amount = 0.0, width = 3.0, tail = 40.0, spread = 40.0, spill = 1.0;
+		double spark = 0.3, spark_size = 12.0, spark_speed = 1.0;
+		double streak = 0.0, streak_length = 80.0, streak_angle = 0.0;
+		int streak_lines = 1, front = ui::kFrontNow, tint = ui::kTintColor;
+		PIXEL_RGBA core{ 255, 255, 255, 255 }, color{ 64, 160, 255, 255 };
+		uint32_t seed = 0;
+		double reach() const { return std::max(width * 3.0, tail); }  // 先端の後ろの、光る元がある所まで
+	} light;
 	int output = ui::kOutputResult;	 // 出力（S10）
 	double exposure = 1.0;
 	int view = ui::kViewResult;
@@ -305,6 +321,26 @@ Settings read_settings() {
 	s.gloss.round = std::max(ui.gloss_round->value, 1.0);
 	s.gloss.angle = ui.gloss_angle->value;
 	s.gloss.shine = std::max(ui.gloss_shine->value / 100.0, 0.0);
+	s.gloss.clear = std::clamp(ui.gloss_clear->value / 100.0, 0.0, 1.0);
+	s.gloss.refract = ui.gloss_refract->value;
+	s.gloss.back = ui.gloss_back->value;
+	s.light.amount = std::max(ui.light_amount->value / 100.0, 0.0);
+	s.light.front = ui.light_front->value;
+	s.light.core = ui.light_core->value.get_color();
+	s.light.tint = ui.light_tint->value;
+	s.light.color = ui.light_color->value.get_color();
+	s.light.width = std::max(ui.light_width->value, 0.5);
+	s.light.tail = std::max(ui.light_tail->value, 1.0);
+	s.light.spread = std::max(ui.light_spread->value, 2.0);
+	s.light.spill = std::clamp(ui.light_spill->value / 100.0, 0.0, 1.0);
+	s.light.spark = std::clamp(ui.light_spark->value / 100.0, 0.0, 1.0);
+	s.light.spark_size = std::max(ui.light_spark_size->value, 2.0);
+	s.light.spark_speed = std::max(ui.light_spark_speed->value, 0.0);
+	s.light.streak = std::max(ui.light_streak->value / 100.0, 0.0);
+	s.light.streak_length = std::max(ui.light_streak_length->value, 4.0);
+	s.light.streak_angle = ui.light_streak_angle->value;
+	s.light.streak_lines = std::clamp(ui.light_streak_lines->value, 1, 3);
+	s.light.seed = seed_of(ui.light_seed);
 	s.output = ui.output->value;
 	s.view = ui.view->value;
 	s.antialias = ui.antialias->value;
@@ -581,6 +617,8 @@ struct FrameRecord {
 	bool calculated = false;   // 到達時間を計算し直した
 	bool waiting = false;	   // まだ始まっていない（読み戻しも計算もしない）
 	bool as_is = false;		   // 塗り終わっていて、元画像のまま
+	double t = 0.0, t_full = 0.0;  // 今の先端と、全部塗り終わる先端（px。等速のとき、始点からの道のり）
+	bool all_reached = true;	   // どこからも届かない所が無い
 };
 class FrameStats {
 public:
@@ -595,6 +633,12 @@ public:
 		calculated_ += r.calculated;
 		waiting_ += r.waiting;
 		as_is_ += r.as_is;
+		// 塗り終わらない理由を見るため、いちばん進んだフレームを残す
+		if (r.t_full > 0.0 && r.t / r.t_full >= t_ / t_full_) {
+			t_ = r.t;
+			t_full_ = r.t_full;
+		}
+		all_reached_ = all_reached_ && r.all_reached;
 		count_++;
 		if (now < next_) return;
 		// 計算し直した時間は平均に混ぜない（点を動かしたときなどの重い分と、毎フレームかかる分を分けて見るため）
@@ -603,11 +647,15 @@ public:
 		for (int i = 0; i < kStageCount; i++)
 			if (i != kStageCalc) total += sum_[i] * k;
 		log::info(L"[AutoFill2] 描画の平均（%d 回）：%.2f ms（読み戻し=%.2f 確認=%.2f 準備=%.2f 送る=%.2f 描く=%.2f）、ほかに到達時間の計算 %d 回（1回 %.1f ms）、"
-				  L"始まる前 %d 回、塗り終わり %d 回、描いた塗り %d / %d",
+				  L"始まる前 %d 回、塗り終わり %d 回、描いた塗り %d / %d、いちばん進んだ先端 %.0f / %.0f、届かない所 %ls",
 				  count_, total, sum_[kStageRead] * k, sum_[kStageCheck] * k, sum_[kStagePlan] * k, sum_[kStageSend] * k, sum_[kStageDraw] * k,
-				  calculated_, calculated_ > 0 ? sum_[kStageCalc] / calculated_ : 0.0, waiting_, as_is_, drawn_, fills_);
+				  calculated_, calculated_ > 0 ? sum_[kStageCalc] / calculated_ : 0.0, waiting_, as_is_, drawn_, fills_,
+				  t_, t_full_, all_reached_ ? L"なし" : L"あり");
 		for (double& s : sum_) s = 0.0;
 		count_ = drawn_ = fills_ = calculated_ = waiting_ = as_is_ = 0;
+		t_ = 0.0;
+		t_full_ = 1.0;
+		all_reached_ = true;
 		next_ = now + (++lines_ < 3 ? std::chrono::seconds(10) : std::chrono::seconds(60));
 	}
 
@@ -615,6 +663,8 @@ private:
 	std::mutex mutex_;
 	double sum_[kStageCount] = {};
 	int count_ = 0, drawn_ = 0, fills_ = 0, calculated_ = 0, waiting_ = 0, as_is_ = 0, lines_ = 0;
+	double t_ = 0.0, t_full_ = 1.0;
+	bool all_reached_ = true;
 	std::chrono::steady_clock::time_point next_;
 };
 FrameStats g_frame_stats;
@@ -1028,6 +1078,164 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	return &c;
 }
 
+// 透明な液体の後ろに見える絵（S13）。フレームバッファの写しと、この画像の px → 写しの px の変換
+struct Backdrop {
+	float matrix[4] = { 1, 0, 0, 1 };  // xx xy yx yy。画像の中心からの位置に掛ける
+	float pos[2] = { 0, 0 };		   // 画像の中心が、写しのどこに来るか
+};
+
+// 位置は、画像出力の X・Y・拡大率・Z軸の回転・中心と、フィルタの相対設定から求める。
+// X軸・Y軸の回転、Z、カメラ制御は入れない（docs/05 #45）。使えないときは false（透かすだけになる）
+bool copy_backdrop(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR name, Backdrop& out) {
+	auto fail = [&](const wchar_t* why) {
+		if (d->backdrop_state != 1) log::warn(L"[AutoFill2] 液体の屈折：%ls。後ろは曲げずに、透かすだけにする", why);
+		d->backdrop_state = 1;
+		return false;
+	};
+	if (v->object->is_filter_object()) return fail(L"フィルタオブジェクトでは後ろの画面が無い");
+	OBJECT_IMAGE_PARAM p{};
+	if (!v->get_output_image_param || !v->get_output_image_param(nullptr, 0.0, &p, static_cast<int>(sizeof(p)))) return fail(L"オブジェクトの位置を読めない");
+	if (!v->copy_image_resource(name, L"framebuffer")) return fail(L"後ろの画面を写せない");
+	int bw = 0, bh = 0;
+	if (!v->get_image_resource_size(name, &bw, &bh) || bw <= 0 || bh <= 0 || !v->scene || v->scene->width <= 0 || v->scene->height <= 0) {
+		v->release_image_resource(name);
+		return fail(L"後ろの画面の大きさを読めない");
+	}
+	double x = p.x, y = p.y, rz = p.rz, sx = p.sx, sy = p.sy, cx = p.cx, cy = p.cy;
+	if (v->param) {
+		x += v->param->x;
+		y += v->param->y;
+		rz += v->param->rz;
+		sx *= v->param->sx;
+		sy *= v->param->sy;
+		cx += v->param->cx;
+		cy += v->param->cy;
+	}
+	const double kx = static_cast<double>(bw) / v->scene->width, ky = static_cast<double>(bh) / v->scene->height;
+	const double a = rz * 3.14159265358979323846 / 180.0, co = std::cos(a), si = std::sin(a);
+	const double m[4] = { co * sx * kx, -si * sy * kx, si * sx * ky, co * sy * ky };
+	for (int i = 0; i < 4; i++) out.matrix[i] = static_cast<float>(m[i]);
+	out.pos[0] = static_cast<float>(bw * 0.5 + x * kx - (m[0] * cx + m[1] * cy));
+	out.pos[1] = static_cast<float>(bh * 0.5 + y * ky - (m[2] * cx + m[3] * cy));
+	if (d->backdrop_state != 2) {
+		log::info(L"[AutoFill2] 液体の屈折：後ろの画面を読んだ（%d×%d、シーン %d×%d、位置 %.1f, %.1f、拡大率 %.2f×%.2f、回転 %.1f、中心 %.1f, %.1f、グループ=%ls カメラ=%ls）",
+				  bw, bh, v->scene->width, v->scene->height, x, y, sx, sy, rz, cx, cy, v->object->is_group_target() ? L"はい" : L"いいえ",
+				  v->object->is_camera_target() ? L"はい" : L"いいえ");
+		d->backdrop_state = 2;
+	}
+	return true;
+}
+
+// light_ps.hlsl の cbuffer と同じ並び（S13）
+struct LightParams {
+	float t_now, t_scale;
+	int part_on, front_count;
+	float wob_amp, wob_size, wob_time;
+	uint32_t wob_seed;
+	float bleed, bleed_size;
+	uint32_t bleed_seed;
+	int tint_mode;
+	float tint[3], core_px;
+	float tail_px, spark, spark_size, spark_time;
+	uint32_t spark_seed;
+	int front_row, unused[2];
+	float fronts[kMaxBands][4];
+};
+static_assert(sizeof(LightParams) == 96 + kMaxBands * 16, "constant buffer size");
+
+// 光る元 light から、3段のにじみと光の筋を作り、仕上げた絵 image の上に足して "object" に書く。
+// 広いにじみほど小さい画像でぼかす（1/2〜1/8。元を平均しながら縮めるので、細い芯も消えない）
+// run：シェーダーを動かす関数。made：あとで解放する画像の名前
+template <typename Run>
+bool add_light(FILTER_PROC_VIDEO* v, const Settings& s, std::vector<LPCWSTR>& made, Run&& run, LPCWSTR image, LPCWSTR light, LPCWSTR src, LPCWSTR none,
+			   int w, int h) {
+	struct Mip {
+		LPCWSTR name;
+		int scale;
+	};
+	auto create = [&](LPCWSTR name, int scale) {
+		v->create_image_resource(name, nullptr, (w + scale - 1) / scale, (h + scale - 1) / scale);
+		made.push_back(name);
+		return name;
+	};
+	static const LPCWSTR kDown[4] = { nullptr, L"resource:af2_light_d2", L"resource:af2_light_d4", L"resource:af2_light_d8" };
+	static const LPCWSTR kTemp[4] = { L"resource:af2_light_t1", L"resource:af2_light_t2", L"resource:af2_light_t4", L"resource:af2_light_t8" };
+	bool temp_made[4] = {}, ok = true;
+	// 光る元を縮めた物（1/2、1/4、1/8）。使う大きさまで作る
+	int downs = 0;
+	auto source_at = [&](int level) {
+		for (; downs < level && ok; downs++) {
+			LPCWSTR res[] = { downs == 0 ? light : kDown[downs] };
+			ok = run(g_down_ps, static_cast<int>(sizeof(g_down_ps)), create(kDown[downs + 1], 2 << downs), res, 1, nullptr, 0, L"先端の光（縮小）");
+		}
+		return Mip{ level == 0 ? light : kDown[level], 1 << level };
+	};
+	struct BlurParams {
+		int dir[2];
+		float sigma, stride;
+		int taps, keep_shape, unused[2];
+	};
+	// 元の大きさで半径 r px のぼかし。元を縮めた物から直接ぼかす
+	auto blurred = [&](LPCWSTR name, double r) {
+		int level = 0;
+		while (level < 3 && r / (2 << level) >= 9.0) level++;
+		const Mip from = source_at(level);
+		if (!temp_made[level]) create(kTemp[level], from.scale);
+		temp_made[level] = true;
+		const double px = std::max(r / from.scale, 1.0);
+		BlurParams bp{};
+		bp.sigma = static_cast<float>(px / 3.0);
+		bp.taps = std::clamp(static_cast<int>(std::ceil(px)), 1, 64);
+		bp.stride = static_cast<float>(px / bp.taps);
+		bp.dir[0] = 1;
+		LPCWSTR r0[] = { from.name, none };
+		ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), kTemp[level], r0, 2, &bp, static_cast<int>(sizeof(bp)), L"先端の光（ぼかし）");
+		bp.dir[0] = 0;
+		bp.dir[1] = 1;
+		LPCWSTR r1[] = { kTemp[level], none };
+		ok = ok && run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), create(name, from.scale), r1, 2, &bp, static_cast<int>(sizeof(bp)), L"先端の光（ぼかし）");
+		return Mip{ name, from.scale };
+	};
+	const double radius[3] = { s.light.spread * 0.18, s.light.spread * 0.48, s.light.spread };
+	const Mip halo[3] = { blurred(L"resource:af2_light_near", radius[0]), blurred(L"resource:af2_light_mid", radius[1]),
+						  blurred(L"resource:af2_light_far", radius[2]) };
+	Mip streak{ none, 1 };
+	if (s.light.streak > 0.0) {
+		const Mip from = source_at(s.light.streak_length > 200.0 ? 2 : 1);
+		struct {
+			float len, angle;
+			int lines, unused;
+		} p{ static_cast<float>(s.light.streak_length / from.scale), static_cast<float>(s.light.streak_angle * 3.14159265358979323846 / 180.0),
+			 s.light.streak_lines, 0 };
+		streak = Mip{ create(L"resource:af2_light_streak", from.scale), from.scale };
+		LPCWSTR res[] = { from.name };
+		ok = ok && run(g_streak_ps, static_cast<int>(sizeof(g_streak_ps)), streak.name, res, 1, &p, static_cast<int>(sizeof(p)), L"光の筋");
+	}
+	struct {
+		float core[3], strength;
+		float gain[4], scale[4];
+		float spill, unused[3];
+	} gp{};
+	static_assert(sizeof(gp) == 64, "constant buffer size");
+	gp.core[0] = s.light.core.r / 255.0f;
+	gp.core[1] = s.light.core.g / 255.0f;
+	gp.core[2] = s.light.core.b / 255.0f;
+	gp.strength = static_cast<float>(s.light.amount);
+	// 細い線をぼかすと、広いほど暗くなる（線の太さ ÷（標準偏差 × √2π））。それを戻し、広がりを変えても明るさが変わらないようにする
+	const double line = s.light.width * 0.886 + 0.28 * s.light.tail / 4.0;
+	const double level[3] = { 0.70, 0.50, 0.36 };
+	for (int i = 0; i < 3; i++) {
+		const double peak = std::min(line / (radius[i] / 3.0 * 2.5066), 1.0);
+		gp.gain[i] = static_cast<float>(level[i] / peak);
+		gp.scale[i] = static_cast<float>(halo[i].scale);
+	}
+	gp.gain[3] = static_cast<float>(s.light.streak * 0.35 * streak.scale);
+	gp.scale[3] = static_cast<float>(streak.scale);
+	gp.spill = static_cast<float>(s.light.spill);
+	LPCWSTR res[] = { image, light, halo[0].name, halo[1].name, halo[2].name, streak.name, src };
+	return ok && run(g_glow_ps, static_cast<int>(sizeof(g_glow_ps)), L"object", res, 7, &gp, static_cast<int>(sizeof(gp)), L"先端の光");
+}
+
 } // namespace
 
 bool render(FILTER_PROC_VIDEO* v) {
@@ -1070,11 +1278,11 @@ bool render(FILTER_PROC_VIDEO* v) {
 
 	// 3. 今の t
 	// 進行度100%の t：見えている所の T の最大に、先端が柔らかい分（網点の幅・縁のぼかし・ゆらぎ・アンチエイリアス）と、
-	// 先端の後ろで変わり続ける分（ゆがみ・水彩のたまり・つやの丸み。S12）を足す。
+	// 先端の後ろで変わり続ける分（ゆがみ・水彩のたまり・つやの丸み・光の尾）を足す。
 	// 足さないと、100%になった瞬間に残りの網点などが一気に埋まる（実機の動画。個別オブジェクトのパーツごとにカクつく）
 	const double shift_px = s.wobble_amount + s.water.bleed;  // 先端を前後にずらす量
 	const double settle_px = std::max({ s.warp.amount > 0.0 ? s.warp.width : 0.0, s.water.amount > 0.0 ? s.water.pool * 2.5 : 0.0,
-										s.gloss.amount > 0.0 ? s.gloss.round : 0.0 });
+										s.gloss.amount > 0.0 ? s.gloss.round : 0.0, s.light.amount > 0.0 ? s.light.reach() : 0.0 });
 	const double soft_px = std::max(s.tip.width + s.edge_blur * 0.5, settle_px) + shift_px + 0.5;
 	// かたまりごと（S12）は、かたまりの順位 × 遅延だけさらに遅れる。使わないときは時計が1つ
 	struct PartNow {
@@ -1102,6 +1310,9 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const Now now = clocks[0].now;	// かたまりごとでないときの今
 	const double t_full = static_cast<double>(c.visible.t_max) + soft_px;
 	const bool started = std::any_of(clocks.begin(), clocks.end(), [](const PartNow& n) { return n.now.t > 0.0; });
+	record.t = now.t;
+	record.t_full = clocks[0].full;
+	record.all_reached = c.visible.all_reached;
 	// 全部のかたまりで、先端が soft px より先まで通り過ぎたか
 	auto passed = [&](double soft) {
 		return std::all_of(clocks.begin(), clocks.end(), [&](const PartNow& n) {
@@ -1155,12 +1366,35 @@ bool render(FILTER_PROC_VIDEO* v) {
 	// 塗りを重ねた後の見た目（S12）：水彩とつやは塗りがある間ずっと、ゆがみは先端が落ち着くまで
 	const bool use_look = !plan.draw.empty() && (s.water.amount > 0.0 || s.gloss.amount > 0.0);
 	const bool use_warp = started && s.warp.amount > 0.0 && !passed(s.warp.width);
+	// 先端の光（S13）：光らせる先端を [行][かたまり] に並べる。まだ無い先端と、尾まで通り過ぎた先端は除く
+	std::vector<std::vector<Band>> fronts;
+	if (started && result_view && s.light.amount > 0.0 && s.output == ui::kOutputResult) {
+		auto add_front = [&](auto&& t_of) {
+			std::vector<Band> row;
+			bool alive = false;
+			for (size_t p = 0; p < clocks.size(); p++) {
+				const Band b{ t_of(p), -1e30f };
+				alive = alive || (b.t_start > -1e29f && !bands_full({ b }, clocks[p].visible, s.light.reach() + shift_px));
+				row.push_back(b);
+			}
+			if (alive && static_cast<int>(fronts.size()) < kMaxBands) fronts.push_back(std::move(row));
+		};
+		if (s.light.front == ui::kFrontNow) {
+			add_front([&](size_t p) { return clocks[p].now.t > 0.0 ? static_cast<float>(clocks[p].now.t) : -1e30f; });
+		} else {
+			for (int k = 0; k < s.fill_count; k++) {
+				if (s.light.front != ui::kFrontAll && s.light.front != ui::kFrontFill1 + k) continue;
+				for (size_t b = 0; b < bands[k][0].size(); b++) add_front([&](size_t p) { return bands[k][p][b].t_start; });
+			}
+		}
+	}
+	const bool draw_light = !fronts.empty();
 	// 塗りの拡大の最大（形を保つ塗りは除く）。形の外に出た所は、元画像のアルファを掛けない
 	double max_grow = 0.0;
 	for (int k = 0; k < s.fill_count; k++)
 		if (!s.fills[k].keep_shape) max_grow = std::max(max_grow, s.fills[k].grow);
 	// 元画像の塗りが全部を覆っていて、ほかに足す物が無ければ、元画像のまま（GPU で何もしない）
-	if (result_view && plan.source_only && !draw_line && !use_look && !use_warp && max_grow <= 0.0 && s.output == ui::kOutputResult &&
+	if (result_view && plan.source_only && !draw_line && !draw_light && !use_look && !use_warp && max_grow <= 0.0 && s.output == ui::kOutputResult &&
 		s.composite == ui::kCompositeNone && !s.preview_input) {
 		timer.end(kStagePlan);
 		record.as_is = true;
@@ -1194,7 +1428,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 
 	// かたまりごとの表（S12。src/core/parts.h）：今の秒と t、描く塗りの帯、縁取りの帯
 	std::vector<uint16_t> part_table;
-	int part_rows = 0, part_row[ui::kMaxFills] = {}, line_row = 0;
+	int part_rows = 0, part_row[ui::kMaxFills] = {}, line_row = 0, front_row = 0;
 	double part_sec_scale = 1.0;
 	if (part_on) {
 		std::vector<PartClock> heads;
@@ -1223,6 +1457,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 			rows.emplace_back();
 			for (const PartNow& n : clocks) rows.back().push_back(Band{ n.now.t > 0.0 ? static_cast<float>(n.now.t) : -1e30f, -1e30f });
 		}
+		front_row = kPartHeadRows + static_cast<int>(rows.size());
+		rows.insert(rows.end(), fronts.begin(), fronts.end());
 		build_part_table(heads, rows, c.packed.scale, part_sec_scale, part_table);
 		part_rows = kPartHeadRows + static_cast<int>(rows.size());
 	}
@@ -1235,6 +1471,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const LPCWSTR kParts = L"resource:af2_parts";
 	const LPCWSTR kSpeedMap = L"resource:af2_speed_map";
 	const LPCWSTR kFillLayer = L"resource:af2_fill_layer";
+	const LPCWSTR kBackdrop = L"resource:af2_backdrop";
 	const LPCWSTR kNone = L"resource:af2_none";	 // 使わない所に渡す1×1の透明
 	const LPCWSTR kWork[4] = { L"resource:af2_work0", L"resource:af2_work1", L"resource:af2_work2", L"resource:af2_work3" };
 	std::vector<LPCWSTR> made;
@@ -1286,7 +1523,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		return true;
 	};
 	// 何も塗らないとき（始まる前、オブジェクト毎の遅延で待っている物）は、T も形も読まない
-	const bool need_arrival = cache && (!result_view || !plan.draw.empty() || draw_line);
+	const bool need_arrival = cache && (!result_view || !plan.draw.empty() || draw_line || draw_light);
 	const bool has_geom = need_arrival && c.geom_half.size() == n_px * 4;
 	const LPCWSTR arrival_res = need_arrival ? kArrival : kNone;
 	const LPCWSTR table_res = table_data.empty() ? kNone : kTable;
@@ -1503,8 +1740,12 @@ bool render(FILTER_PROC_VIDEO* v) {
 		float light[3], warp_amp;
 		float warp_width, warp_size, warp_time;
 		uint32_t warp_seed;
+		float clear, refract;
+		int bg_on, unused;
+		float bg_matrix[4], bg_pos[2];
+		float unused2[2];
 	};
-	static_assert(sizeof(SurfaceParams) == 96, "constant buffer size");
+	static_assert(sizeof(SurfaceParams) == 144, "constant buffer size");
 	SurfaceParams sp{};
 	if (use_look || use_warp) {
 		sp.t_now = static_cast<float>(now.t);
@@ -1533,6 +1774,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 		sp.warp_size = static_cast<float>(s.warp.size);
 		sp.warp_time = static_cast<float>(now.sec * s.warp.speed);
 		sp.warp_seed = s.warp.seed;
+		sp.clear = static_cast<float>(s.gloss.clear);
+		sp.refract = static_cast<float>(s.gloss.refract);
 	}
 	auto run_surface = [&](const BYTE* code, int size, int target, LPCWSTR* res, int n, const wchar_t* what) {
 		return run(code, size, work(target), res, n, &sp, static_cast<int>(sizeof(sp)), what);
@@ -1548,9 +1791,21 @@ bool render(FILTER_PROC_VIDEO* v) {
 				 blur_image(kWork[slope_work], 2.0 + s.gloss.round * 0.2, false, L"つや");
 			slope = kWork[slope_work];
 		}
+		// 透明な液体の屈折：後ろの画面を写して、ずらして読む（S13）
+		LPCWSTR back = kNone;
+		if (s.gloss.amount > 0.0 && s.gloss.clear > 0.0 && s.gloss.refract != 0.0 && s.gloss.back == ui::kBackScreen) {
+			Backdrop b;
+			if (copy_backdrop(v, d, kBackdrop, b)) {
+				made.push_back(kBackdrop);
+				back = kBackdrop;
+				sp.bg_on = 1;
+				std::copy(b.matrix, b.matrix + 4, sp.bg_matrix);
+				std::copy(b.pos, b.pos + 2, sp.bg_pos);
+			}
+		}
 		const int target = free_work(slope_work);
-		LPCWSTR res[] = { kWork[acc], arrival_res, geom_res, slope, parts_res };
-		ok = ok && run_surface(g_look_ps, static_cast<int>(sizeof(g_look_ps)), target, res, 5, L"水彩・つや");
+		LPCWSTR res[] = { kWork[acc], arrival_res, geom_res, slope, parts_res, back };
+		ok = ok && run_surface(g_look_ps, static_cast<int>(sizeof(g_look_ps)), target, res, 6, L"水彩・液体");
 		if (ok) acc = target;
 	}
 	if (ok && draw_line) {
@@ -1603,7 +1858,53 @@ bool render(FILTER_PROC_VIDEO* v) {
 			ready = ok;
 		}
 	}
-	const bool ok2 = run_final(L"object", FinalParams{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, grow, s.output, ready ? 1 : 0, { 0, 0 } });
+	const FinalParams last{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, grow, s.output, ready ? 1 : 0, { 0, 0 } };
+	bool ok2 = false;
+	if (ok && draw_light) {
+		// 先端の光（S13）は、仕上げた絵の上に足す（縁のアルファを掛けると、形の縁で光が切れて見えるため）
+		LightParams lp{};
+		lp.t_now = static_cast<float>(now.t);
+		lp.t_scale = c.packed.scale;
+		lp.part_on = part_on ? 1 : 0;
+		lp.front_count = static_cast<int>(fronts.size());
+		lp.wob_amp = static_cast<float>(s.wobble_amount);
+		lp.wob_size = static_cast<float>(s.wobble_size);
+		lp.wob_time = static_cast<float>(now.sec * s.wobble_speed);
+		lp.wob_seed = s.wobble_seed;
+		lp.bleed = static_cast<float>(s.water.bleed);
+		lp.bleed_size = static_cast<float>(s.water.size);
+		lp.bleed_seed = s.water.seed;
+		lp.tint_mode = s.light.tint == ui::kTintFill && acc >= 0 ? 1 : 0;
+		lp.tint[0] = s.light.color.r / 255.0f;
+		lp.tint[1] = s.light.color.g / 255.0f;
+		lp.tint[2] = s.light.color.b / 255.0f;
+		lp.core_px = static_cast<float>(s.light.width);
+		lp.tail_px = static_cast<float>(s.light.tail);
+		lp.spark = static_cast<float>(s.light.spark);
+		lp.spark_size = static_cast<float>(s.light.spark_size);
+		lp.spark_time = static_cast<float>(now.sec * s.light.spark_speed);
+		lp.spark_seed = s.light.seed;
+		lp.front_row = front_row;
+		for (size_t k = 0; k < fronts.size(); k++) lp.fronts[k][0] = fronts[k][0].t_start;
+		const LPCWSTR kLight = L"resource:af2_light", kWarped = L"resource:af2_light_warped";
+		v->create_image_resource(kLight, nullptr, w, h);
+		made.push_back(kLight);
+		LPCWSTR lres[] = { lp.tint_mode ? kWork[acc] : kNone, kSrc, arrival_res, parts_res };
+		ok = run(g_light_ps, static_cast<int>(sizeof(g_light_ps)), kLight, lres, 4, &lp, static_cast<int>(sizeof(lp)), L"先端の光");
+		LPCWSTR light = kLight;
+		if (ok && ready) {
+			// 絵と同じだけ、光もゆがませる
+			v->create_image_resource(kWarped, nullptr, w, h);
+			made.push_back(kWarped);
+			LPCWSTR wres[] = { kLight, arrival_res, geom_res, parts_res };
+			ok = run(g_warp_ps, static_cast<int>(sizeof(g_warp_ps)), kWarped, wres, 4, &sp, static_cast<int>(sizeof(sp)), L"先端の光");
+			light = kWarped;
+		}
+		const int whole = free_work(-1);
+		ok = ok && run_final(work(whole), last) && add_light(v, s, made, run, kWork[whole], light, kSrc, kNone, w, h);
+		if (ok) ok2 = true;
+	}
+	if (!ok2) ok2 = run_final(L"object", last);
 	release_all();
 	timer.end(kStageDraw);
 	record.drawn = static_cast<int>(plan.draw.size());

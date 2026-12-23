@@ -132,8 +132,12 @@ int main() {
 	if (ui.fill[0].mode->value != af2::ui::kFillOriginal) fail("塗り1の初期は元画像");
 	if (!ui.bridge_auto->value) fail("自動ブリッジの初期はオン");
 	if (ui.map_flow->value) fail("形に沿う流れの初期はオフ（先端が円く広がる）");
-	for (int k = 0; k < af2::ui::kMaxFills; k++)
-		if (ui.fill[k].start->value != 10.0 * k) fail("塗りの開始の初期は 0, 10, 20, …");
+	for (int k = 0; k < af2::ui::kMaxFills; k++) {
+		if (ui.fill[k].start->value != 15.0 * k) fail("塗りの開始の初期は 0, 15, 30, …");
+		if (!ui.fill[k].keep_shape->value) fail("塗りの「形を保つ」の初期はオン");
+	}
+	if (ui.light_amount->value != 0.0) fail("先端の光の初期は「なし」");
+	if (ui.gloss_clear->value != 0.0 || ui.gloss_refract->value != 0.0) fail("液体の透明度と屈折の初期は0");
 	// 「初期値に戻す」：グループごとに1つ（プリセット以外）。中の値は項目を作ったときの値
 	int resets = 0;
 	for (int i = 0; i < af2::ui::kMaxResetGroups; i++)
