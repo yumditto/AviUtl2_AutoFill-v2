@@ -229,6 +229,38 @@ void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image
 	});
 }
 
+void smooth_edge_offset(const ImageF& alpha, ImageF& soft, int threads) {
+	const int w = alpha.width, h = alpha.height;
+	soft = ImageF(w, h, 0.0f);
+	Image<uint8_t> outside(w, h, 0);
+	for (size_t i = 0; i < alpha.pixels.size(); i++) outside.pixels[i] = alpha.pixels[i] >= 0.5f ? 0 : 1;
+	Image<int32_t> nearest;
+	nearest_marked(outside, nearest, threads);
+	auto sample = [&](double x, double y) {
+		const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+		const double fx = x - x0, fy = y - y0;
+		auto at = [&](int px, int py) { return static_cast<double>(alpha.at(std::clamp(px, 0, w - 1), std::clamp(py, 0, h - 1))); };
+		return (at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx) * (1.0 - fy) + (at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+	};
+	parallel_for(h, threads, [&](int y0, int y1) {
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = alpha.index(x, y);
+				const int32_t k = nearest.pixels[i];
+				if (outside.pixels[i] || k < 0) continue;
+				const int ox = k % w, oy = k / w;
+				const double dx = x - ox, dy = y - oy, d = std::sqrt(dx * dx + dy * dy);
+				// 画像の端の方が近ければ、端が縁になる（補正しない）
+				if (std::min({ x, y, w - 1 - x, h - 1 - y }) + 1 < d) continue;
+				// 縁の位置 = 外のピクセルと、その1つ内側の A の合計から
+				const double a = std::clamp(static_cast<double>(alpha.pixels[static_cast<size_t>(k)]), 0.0, 1.0);
+				const double b = std::clamp(sample(ox + dx / d, oy + dy / d), 0.0, 1.0);
+				soft.pixels[i] = static_cast<float>(std::clamp(a + b - 1.5, -1.0, 0.0));
+			}
+		}
+	});
+}
+
 void blur(ImageF& img, double radius, int threads) {
 	// 箱の半径 r を3回かけると、標準偏差はおよそ r。「ぼかし」の px をその2倍くらいの広がりと見なす
 	const int r = static_cast<int>(std::lround(radius * 0.5));

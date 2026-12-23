@@ -21,6 +21,11 @@ constexpr float kNoShape = 10000.0f;
 // threads：並列に使うスレッドの数
 void shape_geometry(const ImageF& alpha, ImageF& dist, Image<int16_t>& dx, Image<int16_t>& dy, int threads = 1);
 
+// 中のピクセルから縁までの距離を、縁のピクセルの A でなめらかにする補正（S12。水彩の縁と液体のつやに使う）
+//   補正した距離 = −dist + soft。soft は −1〜0、外のピクセルは0。
+//   dist は px 単位の段になるので、斜めの縁に光を当てると、はしごのような模様が出る。それを消す
+void smooth_edge_offset(const ImageF& alpha, ImageF& soft, int threads = 1);
+
 // 箱ぼかしを3回（ガウスに近い）。radius は px（小数は丸める）
 void blur(ImageF& img, double radius, int threads = 1);
 

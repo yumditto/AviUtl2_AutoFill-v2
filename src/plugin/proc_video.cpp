@@ -42,7 +42,9 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		// 先端の縁取りの光（S10）は形の外にも広がる
 		int n_margin = n;
 		if (ui.line_width->value > 0.0 && ui.line_glow->value > 0.0) fills[n_margin++] = FillMargin{ 0.0, ui.line_glow->value, 0.0 };
-		const int margin = compute_margin(fills, n_margin, ui.edge_blur->value, video->object->is_filter_object());
+		// 先端のゆがみ（S12）は、塗りの上からさらにずらす
+		const double spread = ui.edge_blur->value + std::max(ui.warp_amount->value, 0.0);
+		const int margin = compute_margin(fills, n_margin, spread, video->object->is_filter_object());
 		if (auto* data = static_cast<EffectData*>(video->userdata)) {
 			std::lock_guard<std::mutex> lock(data->mutex);
 			// 余白に効く値（塗り1〜5のぼかし）が変わったときもログに出す

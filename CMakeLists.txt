@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(AF2_VERSION "0.11.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
+set(AF2_VERSION "0.12.0" CACHE STRING "プラグインの版（aviutl2-cli の AU2_PROJECT_VERSION を渡す）")
 option(AF2_BUILD_PLUGIN "AviUtl2 プラグインを作る（Windows のみ）" ${WIN32})
 option(AF2_BUILD_TESTS "core の単体テストと af2cli を作る" ON)
 option(AF2_DIAG "S0の診断ログを入れる" ON)
@@ -39,6 +39,7 @@ add_library(af2core STATIC
 	src/core/resample.cpp
 	src/core/progress_timeline.cpp
 	src/core/char_order.cpp
+	src/core/parts.cpp
 )
 target_include_directories(af2core PUBLIC src)
 # S8：前処理を並列に動かす（std::thread）
@@ -141,6 +142,9 @@ if(AF2_BUILD_PLUGIN)
 		blur_ps
 		composite_ps
 		final_ps
+		slope_ps
+		look_ps
+		warp_ps
 	)
 	set(AF2_SHADER_DIR ${CMAKE_BINARY_DIR}/generated/shaders)
 	file(MAKE_DIRECTORY ${AF2_SHADER_DIR})
@@ -165,6 +169,7 @@ if(AF2_BUILD_PLUGIN)
 	endif()
 
 	set(AF2_SHADER_HEADERS)
+	file(GLOB AF2_SHADER_INCLUDES ${CMAKE_SOURCE_DIR}/src/shaders/*.hlsli)
 	foreach(name ${AF2_SHADERS})
 		set(src ${CMAKE_SOURCE_DIR}/src/shaders/${name}.hlsl)
 		set(out ${AF2_SHADER_DIR}/${name}.h)
@@ -182,7 +187,7 @@ if(AF2_BUILD_PLUGIN)
 			add_custom_command(
 				OUTPUT ${out}
 				COMMAND ${FXC} /nologo /T ${profile} /E ${entry} /O3 /WX /I ${CMAKE_SOURCE_DIR}/src/shaders /Vn g_${name} /Fh ${out} ${src}
-				DEPENDS ${src}
+				DEPENDS ${src} ${AF2_SHADER_INCLUDES}
 				COMMENT "fxc ${name}.hlsl"
 				VERBATIM)
 		endif()
@@ -199,6 +204,7 @@ if(AF2_BUILD_PLUGIN)
 		src/plugin/anchors.cpp
 		src/plugin/gpu.cpp
 		src/plugin/gpu_cache.cpp
+		src/plugin/readback.cpp
 		src/plugin/diag.cpp
 		src/plugin/engine.cpp
 		src/plugin/log.cpp

@@ -17,6 +17,7 @@
 #include "core/color_channel.h"
 #include "core/bridge.h"
 #include "core/distance.h"
+#include "core/ease.h"
 #include "core/fill.h"
 #include "core/fill_plan.h"
 #include "core/fmm.h"
@@ -24,6 +25,7 @@
 #include "core/margin.h"
 #include "core/noise.h"
 #include "core/parallel.h"
+#include "core/parts.h"
 #include "core/pipeline.h"
 #include "core/loop_time.h"
 #include "core/progress_timeline.h"
@@ -1281,6 +1283,208 @@ TEST(plan_fills_cases) {
 	CHECK(!af2::plan_fills({ src }, false).source_only);
 	CHECK(!af2::plan_fills({ src, fill(1, false) }, true).source_only);
 	CHECK(!af2::plan_fills({ fill(0, true) }, true).source_only);
+}
+
+// S12：かたまりに分ける
+TEST(parts_split_and_rank) {
+	af2::ImageF reach(40, 20, 0.0f);
+	auto box = [&](int x0, int y0, int x1, int y1) {
+		for (int y = y0; y < y1; y++)
+			for (int x = x0; x < x1; x++) reach.at(x, y) = 1.0f;
+	};
+	box(2, 2, 6, 6);	// 左上 16px
+	box(3, 12, 7, 18);	// 左下 24px（中心の x は1px右）
+	box(20, 5, 30, 15);	// 真ん中 100px
+	box(35, 5, 37, 7);	// 右 4px
+	af2::Image<int32_t> part;
+	std::vector<af2::Part> parts;
+	for (int threads : { 1, 4 }) {
+		af2::split_parts(reach, part, parts, threads);
+		CHECK(parts.size() == 4);
+	}
+	const int a = part.at(3, 3), b = part.at(4, 14), c = part.at(25, 10), d = part.at(35, 5);
+	CHECK(a != b && b != c && c != d && a != c);
+	CHECK(part.at(0, 0) == a && part.at(39, 19) != a);	// 外はいちばん近いかたまり
+	const auto at = [&](int id) { return parts[static_cast<size_t>(id)]; };
+	CHECK(at(c).x0 == 20.0 && at(c).x1 == 30.0 && at(c).cx() == 25.0 && at(c).cy() == 10.0 && at(c).area == 100.0);
+	using O = af2::PartOrder;
+	auto rank = [&](O o, uint32_t seed = 0) { return af2::part_ranks(parts, o, seed, 40.0, 20.0); };
+	auto r = rank(O::Left);
+	CHECK(r[static_cast<size_t>(a)] == 0.0 && r[static_cast<size_t>(b)] == 0.0);	// 縦に並ぶ物は一緒
+	CHECK(r[static_cast<size_t>(c)] == 1.0 && r[static_cast<size_t>(d)] == 2.0);
+	r = rank(O::Right);
+	CHECK(r[static_cast<size_t>(d)] == 0.0 && r[static_cast<size_t>(a)] == r[static_cast<size_t>(b)]);
+	r = rank(O::Large);
+	CHECK(r[static_cast<size_t>(c)] == 0.0 && r[static_cast<size_t>(d)] == 3.0);
+	r = rank(O::Center);
+	CHECK(r[static_cast<size_t>(c)] == 0.0);
+	auto q = rank(O::Random, 5);
+	CHECK(q == rank(O::Random, 5));
+	std::sort(q.begin(), q.end());
+	CHECK((q == std::vector<double>{ 0.0, 1.0, 2.0, 3.0 }));
+	// 点は、かたまりごとの中心から。中に無ければ近い所へ
+	const auto src = af2::part_sources(reach, part, parts, { af2::Source{ 100.0, 0.0, 1.0, 3.0 } });
+	CHECK(src.size() == 4);
+	for (const auto& p : src) {
+		CHECK(part.at(static_cast<int>(p.x), static_cast<int>(p.y)) == p.part && reach.at(static_cast<int>(p.x), static_cast<int>(p.y)) == 1.0f);
+		CHECK(p.t0 == 3.0);
+	}
+	af2::ImageF init(40, 20, af2::kNever);
+	init.at(3, 3) = 0.0f;
+	CHECK(af2::parts_without_seed(init, part, 4).size() == 3);
+	// 形が無い画像
+	af2::split_parts(af2::ImageF(8, 8, 0.0f), part, parts);
+	CHECK(parts.size() == 1 && part.at(4, 4) == 0);
+}
+
+// S12：GPU に送る表と番号
+TEST(part_table_round_trip) {
+	for (double v : { 0.0, 1.5, -3.25, 1234.567, 0.0001 }) {
+		uint16_t p[2];
+		af2::put_part_value(p, v, 2000.0);
+		CHECK(std::abs(af2::get_part_value(p, 2000.0f) - v) < 2000.0 * 1e-6);
+	}
+	uint16_t p[2];
+	af2::put_part_value(p, 1e30, 10.0);
+	CHECK(af2::get_part_value(p, 10.0f) > 1e29f);
+	af2::put_part_value(p, -1e30, 10.0);
+	CHECK(af2::get_part_value(p, 10.0f) < -1e29f);
+	// 番号は、16bit浮動小数のまま送っても1つずつ違う
+	for (int id : { 0, 1, 1023, 1024, af2::kMaxParts - 1 }) {
+		const float f = af2::half_to_float(af2::part_to_half(id));
+		CHECK(f >= 1.0f && f < 65504.0f && af2::float_to_half(f) - 0x3c00 == id);
+	}
+	std::vector<uint16_t> table;
+	std::vector<af2::PartClock> clocks(3);
+	clocks[2].t = 12.0;
+	clocks[2].sec = 0.5;
+	clocks[1].t_max = 90.0;
+	af2::build_part_table(clocks, { { { 1.0f, -1e30f }, { 2.0f, 0.5f }, { 3.0f, 1.0f } } }, 100.0, 4.0, table);
+	CHECK(table.size() == static_cast<size_t>(3 * (af2::kPartHeadRows + 1) * 4));
+	CHECK(std::abs(af2::get_part_value(&table[2 * 4], 4.0f) - 0.5f) < 1e-4f && std::abs(af2::get_part_value(&table[2 * 4 + 2], 100.0f) - 12.0f) < 1e-3f);
+	CHECK(std::abs(af2::get_part_value(&table[(3 + 1) * 4 + 2], 100.0f) - 90.0f) < 1e-3f);
+	const uint16_t* band = &table[static_cast<size_t>(3 * af2::kPartHeadRows * 4)];
+	CHECK(std::abs(af2::get_part_value(band + 4, 100.0f) - 2.0f) < 1e-3f && af2::get_part_value(band + 2, 100.0f) < -1e29f);
+}
+
+// S12：進め方「時間」のイージング
+TEST(ease_curves) {
+	for (auto m : { af2::Ease::Linear, af2::Ease::In, af2::Ease::Out, af2::Ease::InOut }) {
+		const auto v = af2::ease_progress(m, 3.0);
+		CHECK(v.front() == 0.0 && v.back() == 100.0 && static_cast<int>(v.size()) == af2::kEaseSamples + 1);
+		CHECK(std::is_sorted(v.begin(), v.end()));
+	}
+	CHECK(std::abs(af2::ease(0.5, af2::Ease::In, 2.0) - 0.25) < 1e-12 && std::abs(af2::ease(0.5, af2::Ease::Out, 2.0) - 0.75) < 1e-12);
+	CHECK(std::abs(af2::ease(0.5, af2::Ease::InOut, 4.0) - 0.5) < 1e-12 && af2::ease(2.0, af2::Ease::In, 2.0) == 1.0);
+}
+
+// S12：薄い縁は、近い形と一緒に塗る
+TEST(settle_faint_edges_and_islands) {
+	const int w = 40, h = 9;
+	af2::ImageF a(w, h, 0.0f), f(w, h, 0.0f), t(w, h, af2::kNever), out;
+	for (int y = 0; y < h; y++) {
+		for (int x = 2; x < 20; x++) {
+			a.at(x, y) = 1.0f;
+			f.at(x, y) = 1.0f;
+			t.at(x, y) = static_cast<float>(x);
+		}
+		a.at(20, y) = 0.1f;	 // 薄い縁：F = 0.1 なので T は10遅れる
+		f.at(20, y) = 0.1f;
+		t.at(20, y) = 29.0f;
+	}
+	a.at(30, 4) = 0.2f;	 // 離れた薄い点（届かない）
+	af2::ImageF t2 = t;
+	af2::settle_faint(a, f, t2, out, false, 0.0);
+	CHECK(std::abs(t2.at(20, 4) - 20.0f) < 1e-4f && out.at(20, 4) == 1.0f);
+	CHECK(t2.at(30, 4) == af2::kNever && t2.at(10, 4) == 10.0f);
+	t2 = t;
+	af2::settle_faint(a, f, t2, out, true, 0.0, nullptr, 4);
+	CHECK(std::abs(t2.at(30, 4) - 30.0f) < 1e-4f);
+	t2 = t;
+	af2::settle_faint(a, f, t2, out, true, 5.0);	// 距離の上限
+	CHECK(t2.at(30, 4) == af2::kNever);
+	// 直す所が無ければ何も変えない
+	// 縮小した画像の縁のにじみ（1/255 が、透明を挟んで3px外にある）
+	af2::ImageF ra = a, rt = t, rf = f;
+	ra.at(23, 4) = rf.at(23, 4) = 1.0f / 255.0f;
+	rt.at(23, 4) = 700.0f;
+	af2::settle_faint(ra, rf, rt, out, false, 0.0);
+	CHECK(rt.at(23, 4) <= 23.01f && rt.at(20, 4) == 20.0f);
+	af2::ImageF hard(4, 4, 1.0f), ht(4, 4, 2.0f), hs(4, 4, 1.0f);
+	af2::settle_faint(hard, hs, ht, out, true, 0.0);
+	CHECK(out.empty() && ht.at(1, 1) == 2.0f);
+}
+
+// S12：斜めの縁の距離が、段にならない
+TEST(smooth_edge_offset_slanted) {
+	const int w = 80, h = 80;
+	const double c = std::cos(0.06), s = std::sin(0.06);	// 縦に近い縁
+	af2::ImageF a(w, h), d, soft;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) a.at(x, y) = static_cast<float>(std::clamp((x - 30.0) * c + (y - 40.0) * s + 0.5, 0.0, 1.0));
+	af2::Image<int16_t> dx, dy;
+	af2::shape_geometry(a, d, dx, dy);
+	af2::smooth_edge_offset(a, soft, 2);
+	double raw = 0.0, fixed = 0.0;	// 誤差の平均
+	int n = 0;
+	for (int y = 20; y < 60; y++) {
+		for (int x = 0; x < w - 1; x++) {
+			if (d.at(x, y) >= 0.0f) {
+				CHECK(soft.at(x, y) == 0.0f);
+				continue;
+			}
+			const double want = (x - 30.0) * c + (y - 40.0) * s;
+			if (want > 12.0) continue;
+			n++;
+			raw += std::abs(-d.at(x, y) - 0.5 - want);
+			fixed += std::abs(-d.at(x, y) + soft.at(x, y) - want);
+		}
+	}
+	raw /= n;
+	fixed /= n;
+	std::printf("  斜めの縁の距離の誤差（平均）：%.3f → %.3f px\n", raw, fixed);
+	CHECK(fixed < 0.08 && fixed < raw * 0.3);  // 0 にはならない（段の角では、近いピクセルが斜めになる）
+}
+
+// S12：かたまりごとに、別の画像のように解く（計算解像度・輪郭を先に・薄い縁も通す）
+TEST(pipeline_parts) {
+	const int w = 90, h = 30;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	for (int y = 5; y < 25; y++) {
+		for (int x = 5; x < 25; x++) in.alpha.at(x, y) = 1.0f;
+		for (int x = 35; x < 55; x++) in.alpha.at(x, y) = 1.0f;
+		for (int x = 59; x < 79; x++) in.alpha.at(x, y) = 1.0f;	// 右の2つの隙間は4px
+	}
+	in.split_parts = in.pack_parts = true;
+	in.border = 0.0;
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 0.0, 0.0, 1.0, 0.0 });
+	for (double scale : { 1.0, 0.5, 2.0 }) {
+		for (bool outline : { false, true }) {
+			in.scale = scale;
+			in.outline_first = outline;
+			in.outline_width = 4.0;
+			in.part_gap = 0.0;
+			af2::ArrivalField field;
+			af2::ArrivalOutput out;
+			af2::compute_arrival(in, field, out, 2);
+			CHECK(out.parts.size() == 3 && out.part_visible.size() == 3);
+			auto t = [&](int x, int y) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(y * w + x)); };
+			// どのかたまりも同じ形なので、同じ T になる
+			CHECK(std::abs(t(6, 15) - t(36, 15)) < 0.1f && std::abs(t(20, 8) - t(74, 8)) < 0.1f);
+			if (!outline) CHECK(t(15, 15) < 2.0f && std::abs(t(24, 15) - 9.0f) < 2.0f);
+			for (const auto& v : out.part_visible) CHECK(v.all_reached);
+			CHECK(std::abs(out.parts[0].area - 400.0) < (scale < 1.0 ? 100.0 : 1.0));	 // 1/2 では縁が2px単位になる
+			// 番号は A に入る
+			const auto id = [&](int x) { return out.packed.data[static_cast<size_t>(15 * w + x) * 4 + 3]; };
+			CHECK(id(10) == id(20) && id(10) != id(40) && id(40) != id(70));
+			// 隙間が「まとめる距離」以内なら1つになる
+			in.part_gap = 6.0;
+			af2::compute_arrival(in, field, out, 2);
+			CHECK(out.parts.size() == 2);
+		}
+	}
 }
 
 int main() {

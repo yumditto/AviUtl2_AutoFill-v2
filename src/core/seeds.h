@@ -39,6 +39,7 @@ void value_seeds(const ImageF& value, double duration, double contrast_percent, 
 //           かたまりの始まる t = 線がそこまで進んだ距離（px。速さ1で、その後の広がりと同じ速さ）
 //   外周：形の縁（透明な所や画像の端と接するピクセル）から同時に始まる
 enum class EdgeMode { Direction = 0, Outline = 1 };
-void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength);
+// own_start：かたまりごとに、線が最初に触れた時を0にする（かたまりごとの遅延。S12）
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start = false);
 
 } // namespace af2

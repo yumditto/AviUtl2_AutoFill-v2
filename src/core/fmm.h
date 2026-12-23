@@ -1,6 +1,7 @@
 // 到達時間 T の計算（Fast Marching Method、docs/01_構成案.md 3章）
 // |∇T| = 1/F を、始点から外へ向かって解く。F = 0 の所には届かない（T = 無限大）
 #pragma once
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -16,6 +17,7 @@ struct Source {
 	double y = 0.0;
 	double radius = 0.0;  // この半径の中は t0 で塗られる
 	double t0 = 0.0;	  // 始まる t（遅延を t に直した物）
+	int part = -1;		  // ≧ 0 なら、この番号のかたまりの中だけに置く（src/core/parts.h）
 };
 
 struct FmmStats {
@@ -26,7 +28,9 @@ struct FmmStats {
 // speed：各ピクセルの F（0以上。0なら届かない）
 // initial：ピクセルごとの始まる t（ノイズ・レイヤーの始点。始点でない所は kNever）。空なら使わない
 // out：T（届かない所は kNever）
-FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr);
+// part：各ピクセルのかたまりの番号（Source::part を使うとき）
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr,
+					   const Image<int32_t>* part = nullptr);
 
 // known の値が kNever でない所を「確定」として、その外へ広げる（確定した所の値は変えない。S8）
 // speed が0の所には広げない（範囲を絞るのに使う）

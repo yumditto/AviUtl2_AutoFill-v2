@@ -86,6 +86,8 @@ ArrivalInput scaled_field_input(const ArrivalInput& in, double r, int threads) {
 	lo.map_influence = in.map_influence;
 	lo.outline_first = in.outline_first;
 	lo.outline_width = in.outline_width * r;
+	lo.split_parts = in.split_parts;
+	lo.part_gap = in.part_gap * r;
 	return lo;
 }
 
@@ -105,16 +107,22 @@ void to_half(const ImageF& img, int w, int h, std::vector<uint16_t>& out, int th
 //   1. 帯の中だけで解く（点は帯の近い所へ動かす。ほかの始点は帯の中の物だけ使い、無ければ普通の T を帯の始まりにする）
 //   2. 中は、帯の T と「帯の T の最大」を inner で混ぜた値から、もう一度解く
 //   3. 帯は 1 の T、中は 2 の T。どちらでも届かない所は普通の T のまま
+// かたまりごと（S12）のときは、点をそのかたまりの帯へ動かし、「帯の T の最大」もかたまりごとに取る
 void outline_first(const ArrivalField& f, const std::vector<Source>& sources, const ImageF& initial, double inner, ImageF& t) {
 	const int w = f.speed.width, h = f.speed.height;
 	const size_t n = f.speed.pixels.size();
 	ImageF band_speed = f.speed;
 	for (size_t i = 0; i < n; i++)
 		if (f.band.pixels[i] <= 0.0f) band_speed.pixels[i] = 0.0f;
+	const bool split = !f.part.empty();
 	std::vector<Source> band_sources;
-	for (Source src : sources) {
-		snap_to_opaque(f.band, src.x, src.y);
-		band_sources.push_back(src);
+	if (split) {
+		band_sources = part_sources(f.band, f.part, f.parts, sources);
+	} else {
+		for (Source src : sources) {
+			snap_to_opaque(f.band, src.x, src.y);
+			band_sources.push_back(src);
+		}
 	}
 	ImageF band_initial;
 	bool any_seed = false;
@@ -133,19 +141,21 @@ void outline_first(const ArrivalField& f, const std::vector<Source>& sources, co
 		any_seed = true;
 	}
 	ImageF t_band;
-	fast_marching(band_speed, band_sources, t_band, any_seed ? &band_initial : nullptr);
-	float band_max = 0.0f;
+	fast_marching(band_speed, band_sources, t_band, any_seed ? &band_initial : nullptr, split ? &f.part : nullptr);
+	std::vector<float> band_max(split ? f.parts.size() : 1, 0.0f);
+	auto part_of = [&](size_t i) { return split ? static_cast<size_t>(f.part.pixels[i]) : size_t{ 0 }; };
 	bool reached = false;
 	for (size_t i = 0; i < n; i++)
 		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) {
-			band_max = std::max(band_max, t_band.pixels[i]);
+			float& m = band_max[part_of(i)];
+			m = std::max(m, t_band.pixels[i]);
 			reached = true;
 		}
 	if (!reached) return;
 	const float k = static_cast<float>(std::clamp(inner, 0.0, 1.0));
 	ImageF known(w, h, kNever);
 	for (size_t i = 0; i < n; i++)
-		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) known.pixels[i] = t_band.pixels[i] + (band_max - t_band.pixels[i]) * k;
+		if (f.band.pixels[i] > 0.0f && t_band.pixels[i] != kNever) known.pixels[i] = t_band.pixels[i] + (band_max[part_of(i)] - t_band.pixels[i]) * k;
 	ImageF t_inner;
 	fast_marching_from(f.speed, known, t_inner);
 	for (size_t i = 0; i < n; i++) {
@@ -178,10 +188,12 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	f.sd = ImageF();
 	f.gx = Image<int16_t>();
 	f.gy = Image<int16_t>();
+	f.soft = ImageF();
 	auto geom_task = run_task(threads, [&] {
 		if (!f.has_geom) return;
 		const auto t0 = Clock::now();
 		shape_geometry(full.alpha, f.sd, f.gx, f.gy, std::max(threads / 2, 1));
+		if (full.need_soft_edge) smooth_edge_offset(full.alpha, f.soft, std::max(threads / 2, 1));
 		tm.add("形の距離", ms_since(t0));
 	});
 
@@ -228,9 +240,9 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	t0 = Clock::now();
 	ImageF bridge(w, h, 0.0f);
 	f.bridges = AutoBridgeStats{};
-	if (in.bridge_auto) {
+	if (in.split_parts ? in.part_gap > 0.0 : in.bridge_auto) {
 		std::vector<Segment> segs;
-		f.bridges = auto_bridges(shape, in.bridge_max_distance, segs, bridge_threads);
+		f.bridges = auto_bridges(shape, in.split_parts ? in.part_gap : in.bridge_max_distance, segs, bridge_threads);
 		draw_segments(segs, in.bridge_thickness, bridge);
 	}
 	if (!in.bridge_lines.empty()) draw_segments(in.bridge_lines, in.bridge_thickness, bridge);
@@ -243,6 +255,15 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	add_bridge(f.reach, bridge);
 	speed_from_alpha(f.reach, in.border, f.speed);
 	tm.add("橋", ms_since(t0));
+
+	// かたまりごと（S12）：通れる所のつながりに番号をつける
+	f.part = Image<int32_t>();
+	f.parts.clear();
+	if (in.split_parts) {
+		t0 = Clock::now();
+		split_parts(f.reach, f.part, f.parts, threads);
+		tm.add("かたまり", ms_since(t0));
+	}
 
 	// 輪郭を先に（S10）：通れる所の縁から太さ px までを帯にする
 	f.band = ImageF();
@@ -289,6 +310,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	ImageF initial, strength;
 	std::vector<Source> sources;
 	out.moved = 0;
+	const bool split = !f.part.empty();	 // かたまりごと（S12）
 	if (in.source == SourceKind::Noise) {
 		NoiseSeedParams np = in.noise;
 		np.scale *= r;
@@ -305,28 +327,51 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		auto sec_to_t = [&](double sec) { return in.sec_to_t(sec) * r; };
 		value_seeds(sv, in.value_duration, in.value_contrast, in.value_invert, sec_to_t, initial, strength);
 	} else if (in.source == SourceKind::Edge) {
-		edge_seeds(f.reach, in.edge_mode, in.edge_angle, initial, strength);
+		edge_seeds(f.reach, in.edge_mode, in.edge_angle, initial, strength, split);
 	} else if (in.source == SourceKind::Points) {
 		strength = ImageF(cw, ch, 0.0f);
-		for (Source src : in.points) {
+		std::vector<Source> scaled = in.points;
+		for (Source& src : scaled) {
 			src.x *= r;
 			src.y *= r;
 			src.radius *= r;
 			src.t0 *= r;
-			if (snap_to_opaque(f.reach, src.x, src.y)) out.moved++;
-			sources.push_back(src);
-			mark_disk(strength, src.x, src.y, std::max(src.radius, 1.0));
+		}
+		if (split) {
+			sources = part_sources(f.reach, f.part, f.parts, scaled);
+		} else {
+			for (Source src : scaled) {
+				if (snap_to_opaque(f.reach, src.x, src.y)) out.moved++;
+				sources.push_back(src);
+			}
+		}
+		for (const Source& src : sources) mark_disk(strength, src.x, src.y, std::max(src.radius, 1.0));
+	}
+	if (split && !initial.empty()) {
+		// ノイズなどの始点が無いかたまりは、真ん中から始める
+		const std::vector<int> empty = parts_without_seed(initial, f.part, static_cast<int>(f.parts.size()));
+		if (!empty.empty()) {
+			const std::vector<Source> center = part_sources(f.reach, f.part, f.parts, { Source{ 0.0, 0.0, 1.0, 0.0 } });
+			for (const Source& src : center)
+				if (std::binary_search(empty.begin(), empty.end(), src.part)) sources.push_back(src);
 		}
 	}
 	tm.add("始点", ms_since(t0));
 
 	t0 = Clock::now();
 	ImageF t;
-	out.fmm = fast_marching(f.speed, sources, t, initial.empty() ? nullptr : &initial);
+	out.fmm = fast_marching(f.speed, sources, t, initial.empty() ? nullptr : &initial, split ? &f.part : nullptr);
 	tm.add("FMM", ms_since(t0));
 	if (!f.band.empty()) {
 		t0 = Clock::now();
-		outline_first(f, sources, initial, in.outline_inner, t);
+		// かたまりごとのときは、点の位置（かたまりの中心から）で渡す
+		std::vector<Source> points = sources;
+		if (split) {
+			points.clear();
+			if (in.source == SourceKind::Points)
+				for (Source src : in.points) points.push_back(Source{ src.x * r, src.y * r, src.radius * r, src.t0 * r });
+		}
+		outline_first(f, points, initial, in.outline_inner, t);
 		out.fmm.t_max = 0.0f;
 		for (float v : t.pixels)
 			if (v != kNever) out.fmm.t_max = std::max(out.fmm.t_max, v);
@@ -342,12 +387,33 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		out.fmm.t_max = static_cast<float>(out.fmm.t_max / r);
 		tm.add("出力の大きさに戻す", ms_since(t0));
 	}
-	const ImageF& speed = r != 1.0 ? speed_full : f.speed;
+	// かたまりの番号を出力の大きさにする（いちばん近いピクセルを読む）
+	Image<int32_t> part_full;
+	out.parts = f.parts;
+	if (split && r != 1.0) {
+		part_full = Image<int32_t>(w, h);
+		for (int y = 0; y < h; y++) {
+			const int sy = std::min(static_cast<int>((y + 0.5) * ch / h), ch - 1);
+			for (int x = 0; x < w; x++) part_full.at(x, y) = f.part.at(std::min(static_cast<int>((x + 0.5) * cw / w), cw - 1), sy);
+		}
+		for (Part& p : out.parts) p = Part{ p.x0 / r, p.y0 / r, p.x1 / r, p.y1 / r, p.area / (r * r) };
+	}
+	const Image<int32_t>* part = !split ? nullptr : r != 1.0 ? &part_full : &f.part;
+
 	if (!f.wall.empty()) {
 		t0 = Clock::now();
-		fill_walls(in.alpha, f.wall, t);
+		fill_walls(in.alpha, f.wall, t, part);
 		tm.add("線を埋める", ms_since(t0));
 	}
+
+	// 薄い縁と、離れた薄い点（S12）
+	t0 = Clock::now();
+	ImageF speed_settled;
+	const ImageF& speed_out = r != 1.0 ? speed_full : f.speed;
+	settle_faint(in.alpha, speed_out, t, speed_settled, in.split_parts || in.bridge_auto, in.split_parts ? 0.0 : in.bridge_max_distance, part,
+				 threads);
+	const ImageF& speed = speed_settled.empty() ? speed_out : speed_settled;
+	tm.add("薄い縁", ms_since(t0));
 
 	// 形の外の T を延ばす（もう1回 FMM）と、T を詰める作業を並べて動かす
 	ImageF ext;
@@ -358,8 +424,10 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("外へ延ばす", ms_since(t1));
 	});
 	t0 = Clock::now();
-	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha);
+	pack_arrival(t, speed, out.packed, &strength, threads, &in.alpha, in.pack_parts ? part : nullptr);
 	out.visible = visible_range(in.alpha, t, speed, threads);
+	out.part_visible.clear();
+	if (part) out.part_visible = part_visible_ranges(in.alpha, t, speed, *part, static_cast<int>(out.parts.size()));
 	tm.add("詰める", ms_since(t0));
 	ext_task.get();
 
@@ -374,7 +442,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 				g[0] = float_to_half(f.sd.pixels[i]);
 				g[1] = float_to_half(f.gx.pixels[i]);
 				g[2] = float_to_half(f.gy.pixels[i]);
-				float delta = 0.0f;
+				float delta = !f.soft.empty() && f.sd.pixels[i] < 0.0f ? f.soft.pixels[i] : 0.0f;
 				if (!ext.empty() && f.sd.pixels[i] > 0.0f && f.sd.pixels[i] < kNoShape) {
 					const size_t j = f.sd.index(std::clamp(x + f.gx.pixels[i], 0, w - 1), std::clamp(y + f.gy.pixels[i], 0, h - 1));
 					if (ext.pixels[i] != kNever && t.pixels[j] != kNever) delta = std::max(ext.pixels[i] - t.pixels[j], 0.0f);
@@ -392,8 +460,8 @@ void compute_arrival(const ArrivalInput& in, ArrivalField& field, ArrivalOutput&
 }
 
 size_t field_bytes(const ArrivalField& f) {
-	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size() + f.wall.pixels.size() + f.band.pixels.size()) * sizeof(float) +
-		   (f.gx.pixels.size() + f.gy.pixels.size() + f.map_half.size() + f.shape_half.size() + f.bridge_half.size()) * sizeof(uint16_t);
+	return (f.speed.pixels.size() + f.reach.pixels.size() + f.sd.pixels.size() + f.soft.pixels.size() + f.wall.pixels.size() + f.band.pixels.size()) * sizeof(float) +
+		   f.part.pixels.size() * sizeof(int32_t) + (f.gx.pixels.size() + f.gy.pixels.size() + f.map_half.size() + f.shape_half.size() + f.bridge_half.size()) * sizeof(uint16_t);
 }
 
 size_t arrival_bytes(const ArrivalOutput& out) { return (out.packed.data.size() + out.geom_half.size()) * sizeof(uint16_t); }

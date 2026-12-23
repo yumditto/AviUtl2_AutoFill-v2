@@ -27,6 +27,8 @@ struct ArrivalCache {
 	int width = 0, height = 0;
 	PackedArrival packed;	   // GPU に送る形
 	VisibleRange visible;	   // 見えている所の T・F の範囲（T の最大 = 進行度の100%、最小 = グラデーションのフィット）
+	std::vector<Part> parts;   // かたまり（S12。使わなければ空）
+	std::vector<VisibleRange> part_visible;	 // かたまりごとの範囲
 	gpu::CachedTexture packed_gpu, geom_gpu;  // packed と geom_half を GPU に置いた物
 	// 始点に関係しない途中の結果（点を動かしたときに使い回す。確認表示用の速度マップ・形・橋もここ）
 	ArrivalField field;
@@ -58,6 +60,13 @@ struct ProgressCache {
 	bool from_track = false;  // false なら読めなかった（前の動きに戻す）
 };
 
+// 進め方「時間」の表（S12）
+struct EaseCache {
+	int mode = -1;
+	double power = 0.0, duration = 0.0;
+	ProgressTimeline timeline;
+};
+
 struct EffectData {
 	int64_t effect_id = 0;
 	std::mutex mutex;
@@ -68,6 +77,7 @@ struct EffectData {
 	size_t cache_bytes = 0;  // このエフェクトのキャッシュの合計
 	SpeedCache speed;
 	ProgressCache progress;
+	EaseCache ease;
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int last_fill_layer[5] = { -1, -1, -1, -1, -1 }, last_fill_layer_state[5] = { -2, -2, -2, -2, -2 };	// 塗り方「レイヤー」のログ用（S9）

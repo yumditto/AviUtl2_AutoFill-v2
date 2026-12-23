@@ -28,6 +28,10 @@ struct Look {
 	double loop_period = 2.0;
 	double line_width = 0.0, line_glow = 0.0, line_opacity = 100.0;
 	uint32_t line_color = 0xffffff;
+	// S12
+	double warp_amount = 0.0, warp_width = 120.0, warp_size = 30.0, warp_speed = 1.0;
+	double water_amount = 0.0, water_bleed = 8.0, water_pool = 8.0, water_mottle = 50.0, water_size = 40.0;
+	double gloss_amount = 0.0, gloss_round = 13.0, gloss_angle = -127.0, gloss_shine = 95.0;
 };
 
 struct Preset {

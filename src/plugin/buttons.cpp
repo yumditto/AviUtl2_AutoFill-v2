@@ -289,7 +289,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
-	// 塗り以外の見た目（S10）。プリセットで使わない物は初期値に戻す
+	// 塗り以外の見た目（S10・S12）。プリセットで使わない物は初期値に戻す
 	const auto& l = p.look;
 	w.track(ui.wobble_amount, l.wobble_amount);
 	w.track(ui.wobble_size, l.wobble_size);
@@ -307,6 +307,19 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.color(ui.line_color, l.line_color);
 	w.track(ui.line_glow, l.line_glow);
 	w.track(ui.line_opacity, l.line_opacity);
+	w.track(ui.warp_amount, l.warp_amount);
+	w.track(ui.warp_width, l.warp_width);
+	w.track(ui.warp_size, l.warp_size);
+	w.track(ui.warp_speed, l.warp_speed);
+	w.track(ui.water_amount, l.water_amount);
+	w.track(ui.water_bleed, l.water_bleed);
+	w.track(ui.water_pool, l.water_pool);
+	w.track(ui.water_mottle, l.water_mottle);
+	w.track(ui.water_size, l.water_size);
+	w.track(ui.gloss_amount, l.gloss_amount);
+	w.track(ui.gloss_round, l.gloss_round);
+	w.track(ui.gloss_angle, l.gloss_angle);
+	w.track(ui.gloss_shine, l.gloss_shine);
 	log::info(L"[AutoFill2] プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
 			  w.failed, w.skipped);
 }

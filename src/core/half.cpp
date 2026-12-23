@@ -5,11 +5,12 @@
 
 #include "core/fmm.h"
 #include "core/parallel.h"
+#include "core/parts.h"
 
 namespace af2 {
 
 void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, const ImageF* seed_strength, int threads,
-				  const ImageF* visible) {
+				  const ImageF* visible, const Image<int32_t>* part) {
 	const size_t n = t.pixels.size();
 	const bool use_visible = visible && visible->pixels.size() == n;
 	const int rows = t.height > 0 ? t.height : 1;
@@ -29,6 +30,7 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, cons
 	out.data.resize(n * 4);
 	const double inv = 1.0 / out.scale;
 	const bool has_speed = speed.pixels.size() == n, has_seed = seed_strength && seed_strength->pixels.size() == n;
+	const bool has_part = part && part->pixels.size() == n;
 	const uint16_t never = float_to_half(kNeverMark), one = float_to_half(1.0f);
 	parallel_for(rows, threads, [&](int r0, int r1) {
 		const size_t end = r1 == rows ? n : static_cast<size_t>(r1) * row;
@@ -48,6 +50,10 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, cons
 			// F と始点の強さは、ほとんどが 0 か 1 なので、変換を省く
 			const float f = has_speed ? speed.pixels[i] : 0.0f;
 			p[2] = f == 1.0f ? one : f == 0.0f ? uint16_t{ 0 } : float_to_half(f);
+			if (has_part) {
+				p[3] = part_to_half(part->pixels[i]);
+				continue;
+			}
 			const float s = has_seed ? seed_strength->pixels[i] : 0.0f;
 			p[3] = s > 0.0f ? float_to_half(1.0f + std::min(s, 1.0f)) : one;
 		}
