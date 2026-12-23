@@ -20,12 +20,34 @@ int id_at(int2 p) {
 	return split_int(v.rg);
 }
 
+// 3x3 のやわらかい重み（f = 中心からのずれ、-0.5〜0.5）。足すとちょうど1になる
+float3 soft(float f) {
+	return float3(0.5 * (0.5 - f) * (0.5 - f), 0.75 - f * f, 0.5 * (0.5 + f) * (0.5 + f));
+}
+
+// 位置 s（画素の中心が整数）の、かけら id の割合。id = 0 なら、落ち着いたかけら全部の割合
+// となりのかけらと足すと1になるので、元の場所に戻ったときに継ぎ目が出ない。形の外は数えない
+float part_at(float2 s, int id) {
+	int2 i = int2(floor(s + 0.5));
+	float3 wx = soft(s.x - float(i.x)), wy = soft(s.y - float(i.y));
+	float mine = 0.0, all = 0.0;
+	for (int y = 0; y < 3; y++) {
+		for (int x = 0; x < 3; x++) {
+			int q = id_at(i + int2(x - 1, y - 1));
+			float w = q > 0 ? wx[x] * wy[y] : 0.0;
+			float hit = id > 0 ? (q == id ? 1.0 : 0.0) : (cells.Load(int3(table_at(q * 2), 0)).r > 1.5 ? 1.0 : 0.0);
+			all += w;
+			mine += w * hit;
+		}
+	}
+	return all > 0.0 ? mine / all : 0.0;
+}
+
 float4 psmain(float4 pos : SV_Position) : SV_Target {
 	int2 p = int2(pos.xy);
-	int own = id_at(p);
 	// かけらの外（形の外にはみ出した塗りなど）と、落ち着いたかけらはそのまま
-	float own_state = own > 0 ? cells.Load(int3(table_at(own * 2), 0)).r : 2.0;
-	float4 o = own_state > 1.5 ? image.Load(int3(p, 0)) : float4(0, 0, 0, 0);
+	float4 o = image.Load(int3(p, 0));
+	if (id_at(p) > 0) o *= part_at(float2(p), 0);
 	int2 range = tile_range(p);
 	for (int k = 0; k < range.y; k++) {
 		float4 m = moving.Load(int3(table_at(tile_item(range.x + k)), 0));
@@ -35,17 +57,20 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		// 描く位置 → 元の絵の位置（回転と拡大の逆）
 		float2 d = pos.xy - center - m.ba;
 		float2 s = float2(d.x * c.g + d.y * c.b, -d.x * c.b + d.y * c.g) / max(c.a, 1e-3) + center - 0.5;
-		int2 i = int2(floor(s));
-		float2 f = s - floor(s);
-		float4 sum = float4(0, 0, 0, 0);
-		// まわりの4つのうち、このかけらの画素だけを混ぜる（縁もなめらかになる）
-		for (int q = 0; q < 4; q++) {
-			int2 at = i + int2(int(uint(q) & 1u), int(uint(q) >> 1));
-			float2 w = float2((uint(q) & 1u) != 0u ? f.x : 1.0 - f.x, (uint(q) >> 1) != 0u ? f.y : 1.0 - f.y);
-			if (id_at(at) == id) sum += image.Load(int3(at, 0)) * (w.x * w.y);
+		float part = part_at(s, id);
+		if (part > 0.0) {
+			int2 i = int2(floor(s));
+			float2 f = s - floor(s);
+			float4 sum = float4(0, 0, 0, 0);
+			for (int q = 0; q < 4; q++) {
+				int2 at = i + int2(int(uint(q) & 1u), int(uint(q) >> 1));
+				float2 w = float2((uint(q) & 1u) != 0u ? f.x : 1.0 - f.x, (uint(q) >> 1) != 0u ? f.y : 1.0 - f.y);
+				if (id_at(at) > 0) sum += image.Load(int3(at, 0)) * (w.x * w.y);
+			}
+			sum *= part * saturate(c.r);  // 飛んでくる間は、だんだん濃くなる
+			// 重なっていない所は足す（となりどうしの縁で、すき間が見えない）。重なった所は上に乗せる
+			o = glow != 0 ? o + sum : sum + o * (sum.a + o.a > 1.0 ? (1.0 - sum.a) / max(o.a, 1e-4) : 1.0);
 		}
-		sum *= saturate(c.r);  // 飛んでくる間は、だんだん濃くなる
-		o = glow != 0 ? o + sum : sum + o * (1.0 - sum.a);
 	}
 	return o;
 }

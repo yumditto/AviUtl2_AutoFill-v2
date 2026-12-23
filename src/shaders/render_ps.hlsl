@@ -179,14 +179,15 @@ float4 gradient_at(float u) {
 }
 
 // 塗りの色（乗算済み）。al = 形のアルファ、q = 読む位置、w・h = 画像の大きさ
+// 途中で return すると fxc が「未初期化」と言う（X4000）ので、最後の1つだけにする
 float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int2 origin, int w, int h) {
+	float4 o = float4(0, 0, 0, 0);
 	if (fill_mode == 0) {
 		// 形のアルファ（c.a）は最後に掛けるので、割っておく。絵の切りかえでは次の絵を描く（形より透明な所は、透明のまま）
-		float4 k0 = c;
-		if (switch_on != 0) k0 = next_image.Load(int3(origin, 0));
-		return c.a > 0.0 ? k0 * (al / c.a) : float4(0, 0, 0, 0);
-	}
-	if (fill_mode == 3) {
+		float4 k = c;
+		if (switch_on != 0) k = next_image.Load(int3(origin, 0));
+		if (c.a > 0.0) o = k * (al / c.a);
+	} else if (fill_mode == 3) {
 		// レイヤー：中心を合わせて等倍（レイヤー始点と同じ置き方）。並べるときは繰り返す
 		uint ulw, ulh;
 		fill_layer.GetDimensions(ulw, ulh);
@@ -194,24 +195,25 @@ float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int2 origin, i
 		// 半分は uint のシフトで出す（int の割り算は fxc が警告→エラーにする）
 		int2 lp = q + int2(int(ulw >> 1), int(ulh >> 1)) - int2(int(uint(w) >> 1), int(uint(h) >> 1));
 		if (tile != 0) lp -= ls * int2(floor(float2(lp) / float2(ls)));
-		else if (any(lp < 0) || any(lp >= ls)) return float4(0, 0, 0, 0);
-		return fill_layer.Load(int3(lp, 0)) * al;
-	}
-	float4 k = color;
-	if (fill_mode == 2) {
-		float d = max(duration, 1e-4);
-		float s = sec_of(T * now.sec_k);
-		float u = 0.0;
-		if (mapping == 0) u = (now.sec - s) / d;
-		else if (mapping == 1) u = s / d;
-		else {
-			float tf = min(now.t, now.t_max);  // 全部埋まったあとは広がりを保つ
-			u = tf > now.t_min ? (tf - T) / (tf - now.t_min) : 1.0;
+		if (all(lp >= 0) && all(lp < ls)) o = fill_layer.Load(int3(lp, 0)) * al;
+	} else {
+		float4 k = color;
+		if (fill_mode == 2) {
+			float d = max(duration, 1e-4);
+			float s = sec_of(T * now.sec_k);
+			float u = 0.0;
+			if (mapping == 0) u = (now.sec - s) / d;
+			else if (mapping == 1) u = s / d;
+			else {
+				float tf = min(now.t, now.t_max);  // 全部埋まったあとは広がりを保つ
+				u = tf > now.t_min ? (tf - T) / (tf - now.t_min) : 1.0;
+			}
+			k = gradient_at(saturate(u));
 		}
-		k = gradient_at(saturate(u));
+		float a = saturate(k.a) * al;
+		o = float4(saturate(k.rgb) * a, a);
 	}
-	float a = saturate(k.a) * al;
-	return float4(saturate(k.rgb) * a, a);
+	return o;
 }
 
 float4 psmain(float4 pos : SV_Position) : SV_Target {
