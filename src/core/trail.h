@@ -29,6 +29,10 @@ Trail connect_trail(const Trail& frames, size_t max_points = 20000);
 std::vector<Source> trail_sources(const ImageF& mask, const std::vector<Trail>& trails, const std::vector<double>& full,
 								  const Image<int32_t>* part, const std::vector<Part>& parts, int* moved = nullptr);
 
+// 点が先端より速く動いた所の、先端の速さ（T の傾きの逆数）を speed に入れる。
+// 入れないと、px に直した先端までの距離が短くなり、点の進む側の縁がぼける
+void trail_edge_speed(const ImageF& t, const Image<int32_t>* part, ImageF& speed, int threads);
+
 // 乱流ノイズに移動を付けたときの、時刻ごとの値
 struct TurbulenceFrame {
 	double t = 0.0, u = 0.0;  // 時刻（TrailPoint と同じ）

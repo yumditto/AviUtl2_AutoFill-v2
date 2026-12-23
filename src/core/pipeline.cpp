@@ -513,6 +513,11 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	const ImageF& speed_out = r != 1.0 ? speed_full : speed_calc;
 	settle_faint(in.alpha, speed_out, t, speed_settled, in.split_parts || in.bridge_auto, in.split_parts ? 0.0 : in.bridge_max_distance, part,
 				 threads);
+	const bool moves = trailing && std::any_of(trails.begin(), trails.end(), [](const Trail& trail) { return trail.size() > 1; });
+	if (moves) {
+		if (speed_settled.empty()) speed_settled = speed_out;
+		trail_edge_speed(t, part, speed_settled, threads);
+	}
 	tm.add("薄い縁", ms_since(t0));
 
 	// 手描き・かけら（S15）：T を、線が通る順・かけらごとの1つの値に置き換える

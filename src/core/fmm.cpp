@@ -286,7 +286,14 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 				if (part && s.part >= 0 && part->pixels[out.index(x, y)] != s.part) continue;
 				const float f = F[out.index(x, y)];
 				if (!(f > 0.0f)) continue;
-				m.candidate(m.at(x, y), static_cast<float>(s.t0 + std::max(0.0, d - s.radius) / f));
+				double t = s.t0 + std::max(0.0, d - s.radius) / f;
+				if (s.swept && d <= s.radius) {
+					// 前の円の縁から今の円の縁までの、どこにいるか
+					const double before = std::hypot(x + 0.5 - s.px, y + 0.5 - s.py) - s.pr;
+					if (before <= 0.0) continue;  // 前の円の中（もう置いてある）
+					t = s.pt + (s.t0 - s.pt) * before / (before + (s.radius - d));
+				}
+				m.candidate(m.at(x, y), static_cast<float>(t));
 			}
 		}
 	}

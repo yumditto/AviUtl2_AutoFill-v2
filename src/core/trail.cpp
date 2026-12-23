@@ -16,8 +16,11 @@ Trail connect_trail(const Trail& frames, size_t max_points) {
 	double need = 0.0;
 	for (size_t i = 1; i < frames.size(); i++) need += move_of(frames[i - 1], frames[i]) / step_of(frames[i - 1], frames[i]);
 	const double wide = std::max(1.0, need / std::max<double>(static_cast<double>(max_points), 1.0));
-	out.push_back(frames[0]);
-	for (size_t i = 1; i < frames.size(); i++) {
+	// 始まる前（時刻が進まない間）に動いた分は数えない
+	size_t first = 0;
+	while (first + 1 < frames.size() && frames[first + 1].t == frames[0].t && frames[first + 1].u == frames[0].u) first++;
+	out.push_back(frames[first]);
+	for (size_t i = first + 1; i < frames.size(); i++) {
 		const TrailPoint &a = frames[i - 1], &b = frames[i];
 		const double move = move_of(a, b);
 		// 止まっている間は、始まった時の1つでよい（時刻が戻る動きのときだけ足す）
@@ -65,8 +68,21 @@ std::vector<Source> trail_sources(const ImageF& mask, const std::vector<Trail>& 
 			const double f = full_of(full, p);
 			const double ox = part ? parts[p].cx() : 0.0, oy = part ? parts[p].cy() : 0.0;
 			bool hit = false;
-			for (const TrailPoint& q : trail) {
+			Source last;
+			for (size_t k = 0; k < trail.size(); k++) {
+				const TrailPoint& q = trail[k];
 				Source s{ q.x + ox, q.y + oy, q.radius, q.t + q.u * f, part ? static_cast<int>(p) : -1 };
+				if (k > 0) {
+					// 時刻が進まない間（進行度を止めているときなど）に通った所は、次に進んだ時に塗る
+					const TrailPoint& b = trail[k - 1];
+					if (q.t == b.t && q.u == b.u) s.t0 += 1.0;
+					s.swept = s.t0 >= last.t0;
+					s.px = last.x;
+					s.py = last.y;
+					s.pr = last.radius;
+					s.pt = last.t0;
+				}
+				last = s;
 				const double r = std::max(s.radius, 0.0) + 1.0;
 				if (s.x + r < 0.0 || s.y + r < 0.0 || s.x - r > mask.width || s.y - r > mask.height) continue;
 				if (part && (s.x + r < parts[p].x0 || s.y + r < parts[p].y0 || s.x - r > parts[p].x1 || s.y - r > parts[p].y1)) continue;
@@ -74,7 +90,7 @@ std::vector<Source> trail_sources(const ImageF& mask, const std::vector<Trail>& 
 				out.push_back(s);
 			}
 			if (hit) continue;
-			Source s{ trail[0].x, trail[0].y, trail[0].radius, 0.0, -1 };
+			Source s{ trail[0].x, trail[0].y, trail[0].radius };
 			if (part) {
 				const auto it = std::find_if(first.begin(), first.end(), [&](const Source& q) { return q.part == static_cast<int>(p); });
 				if (it == first.end()) continue;
@@ -88,6 +104,55 @@ std::vector<Source> trail_sources(const ImageF& mask, const std::vector<Trail>& 
 		}
 	}
 	return out;
+}
+
+void trail_edge_speed(const ImageF& t, const Image<int32_t>* part, ImageF& speed, int threads) {
+	const int w = t.width, h = t.height;
+	constexpr float kMax = 1000.0f;
+	const ImageF before = speed;
+	parallel_for(h, threads, [&](int y0, int y1) {
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = t.index(x, y);
+				const float v = t.pixels[i], f = before.pixels[i];
+				if (v == kNever || !(f > 0.0f)) continue;
+				// 早い方の隣との差（FMM と同じ取り方）
+				float later = kNever;  // 遅い方の隣との差の最小
+				bool flat = false;	   // 同じ T の隣がある（始めの円の中）
+				auto rise = [&](int ax, int ay) {
+					if (ax < 0 || ay < 0 || ax >= w || ay >= h) return 0.0f;
+					const size_t j = t.index(ax, ay);
+					if (t.pixels[j] == kNever || (part && part->pixels[j] != part->pixels[i])) return 0.0f;
+					const float d = v - t.pixels[j];
+					if (d < 0.0f) later = std::min(later, -d);
+					flat = flat || d == 0.0f;
+					return std::max(d, 0.0f);
+				};
+				const float left = rise(x - 1, y), right = rise(x + 1, y), up = rise(x, y - 1), down = rise(x, y + 1);
+				float g = std::hypot(std::max(left, right), std::max(up, down));
+				// まわりより早い所（離れた部分に、点が最初に触れた所など）は、遅い方の隣から
+				if (!(g > 0.0f) && !flat && later != kNever) g = later;
+				// 普通に進む所は、傾き = 1 ÷ 速さ。点の方が速い所は、傾きがそれより小さい
+				if (g > 0.0f && g * f < 0.95f) speed.pixels[i] = std::min(1.0f / g, kMax);
+			}
+		}
+	});
+	// 薄い縁は、となりと同じ T を入れてある（settle_faint）。先端の速さもそろえる
+	const ImageF first = speed;
+	parallel_for(h, threads, [&](int y0, int y1) {
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < w; x++) {
+				const size_t i = t.index(x, y);
+				if (t.pixels[i] == kNever || !(before.pixels[i] < 0.5f)) continue;
+				for (int dy = -1; dy <= 1; dy++)
+					for (int dx = -1; dx <= 1; dx++) {
+						if (!t.inside(x + dx, y + dy)) continue;
+						const size_t j = t.index(x + dx, y + dy);
+						if (t.pixels[j] == t.pixels[i] && (!part || part->pixels[j] == part->pixels[i])) speed.pixels[i] = std::max(speed.pixels[i], first.pixels[j]);
+					}
+			}
+		}
+	});
 }
 
 SpeedMotion::SpeedMotion(int width, int height, const std::vector<TurbulenceFrame>& frames, double influence, int threads)

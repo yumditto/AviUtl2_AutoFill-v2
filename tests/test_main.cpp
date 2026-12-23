@@ -1536,6 +1536,33 @@ TEST(trail_keeps_painted_area) {
 	for (auto& q : in.trails[0]) q.t /= 8.0;
 	af2::compute_arrival(in, field, out, 2);
 	CHECK(std::abs(t(50, 10) - 10.0f) < 1.5f && std::abs(t(89, 10) - 19.75f) < 1.5f);
+	// 半径のある点：円が通り過ぎた時刻が、ピクセルごとになめらかに入る。先端の速さ（B）は点の速さになる
+	for (auto& q : in.trails[0]) q.radius = 6.0;
+	af2::compute_arrival(in, field, out, 2);
+	for (int x = 30; x < 80; x++) {
+		CHECK(std::abs(t(x, 10) - static_cast<float>((x + 0.5 - 16.0) / 4.0)) < 0.05f);
+		CHECK(std::abs(af2::half_to_float(out.packed.data[(10 * 100 + static_cast<size_t>(x)) * 4 + 2]) - 4.0f) < 0.1f);
+	}
+}
+
+// S15：時刻が進まない間の動き。始まる前に動いた分は数えない。途中なら、次に進んだ時に塗る
+TEST(trail_waits_while_time_stops) {
+	af2::Trail frames;
+	for (int f = 0; f < 4; f++) frames.push_back(af2::TrailPoint{ 20.0 + 5.0 * f, 10.0, 3.0, 0.0, 0.0 });	 // 始まる前
+	for (int f = 0; f < 3; f++) frames.push_back(af2::TrailPoint{ 40.0 + 10.0 * f, 10.0, 3.0, 5.0, 0.0 });	 // t = 5 のまま
+	frames.push_back(af2::TrailPoint{ 70.0, 10.0, 3.0, 10.0, 0.0 });
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(100, 20, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.trails.push_back(af2::connect_trail(frames));
+	CHECK(in.trails[0].front().x == 35.0);
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 1);
+	auto t = [&](int x) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(1000 + x)); };
+	CHECK(t(20) > 10.0f && t(35) < 0.01f);			 // 始まる前に通った所は、始点ではない
+	CHECK(t(55) > 5.4f && t(55) <= 6.1f);			 // 止まっている間は塗られず、進んだらすぐ塗られる
+	CHECK(t(70) > 6.0f && t(70) <= 10.0f);
 }
 
 // S15：割合で持つ時刻は、100%の t と合うまで解く。100%の t = T の最大 + ぼかしなど

@@ -18,6 +18,9 @@ struct Source {
 	double radius = 0.0;  // この半径の中は t0 で塗られる
 	double t0 = 0.0;	  // 始まる t（遅延を t に直した物）
 	int part = -1;		  // ≧ 0 なら、この番号のかたまりの中だけに置く（src/core/parts.h）
+	// 動く点（S15）：前の円 (px, py)・半径 pr から動いてきた。円が通り過ぎた時刻（pt〜t0）を、ピクセルごとに入れる
+	bool swept = false;
+	double px = 0.0, py = 0.0, pr = 0.0, pt = 0.0;
 };
 
 class SpeedMotion;	// 時間で変わる速度マップ（src/core/trail.h。S15）
