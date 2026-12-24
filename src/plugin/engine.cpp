@@ -1143,6 +1143,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			if (leave.on) {
 				pc.t_out = leave.line[heads.size()] - (s.shard.size > 0.0 ? s.shard.width : 0.0);
 				pc.t_run = std::max(leave.line[heads.size()] - leave.from[heads.size()], 0.0);
+				pc.t_last = leave.full[heads.size()];
 			}
 			heads.push_back(pc);
 			part_sec_scale = std::max(part_sec_scale, std::abs(n.now.sec));
@@ -1705,6 +1706,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			lp.fronts[k][0] = fronts[k][0].t_start;
 			lp.fronts[k][1] = k < front_in ? 0.0f : 1.0f;
 			lp.fronts[k][2] = fronts[k][0].t_end;
+			lp.fronts[k][3] = leave.on ? static_cast<float>(leave.full[0]) : 0.0f;
 		}
 		const LPCWSTR kLight = L"resource:af2_light", kSpare = L"resource:af2_light_spare";
 		create(kLight);

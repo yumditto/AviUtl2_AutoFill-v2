@@ -56,7 +56,7 @@ inline uint16_t part_to_half(int part) { return static_cast<uint16_t>(0x3c00 + p
 //   0行目：RG = 今の秒 ÷ sec_scale、BA = 今の t ÷ t_scale
 //   1行目：RG = T の最小、BA = T の最大（÷ t_scale）
 //   2行目：RG = 秒の表を引くときに T に掛ける数、BA = 退場の先端の t（÷ t_scale。S16）
-//   3行目：RG = 退場の先端が進んだ量（t。÷ t_scale。S16）
+//   3行目：RG = 退場の先端が進んだ量、BA = 退場の先端の終わりの t（÷ t_scale。S16）
 //   4行目から：帯（RG = 先端の t、BA = 後ろの t。÷ t_scale）。塗りと縁取りは、帯のすぐ次の行の RG に退場の先端の t
 // 2つの値は hi と lo × 2048。±1e30（帯なし・全部）は ±kPartFar にする
 constexpr float kPartFar = 60000.0f;
@@ -70,6 +70,7 @@ struct PartClock {
 	double sec_k = 1.0;
 	double t_out = -1e30;			   // 退場の先端の t（S16。−1e30 = まだ）
 	double t_run = 0.0;				   // 退場の先端が、始まりから進んだ量
+	double t_last = 0.0;			   // 退場の先端の、終わりの t
 };
 // rows[r][p] = r 本目の帯の、かたまり p の値
 void build_part_table(const std::vector<PartClock>& clocks, const std::vector<std::vector<Band>>& rows, double t_scale, double sec_scale,
