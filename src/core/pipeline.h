@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/bridge.h"
+#include "core/color_parts.h"
 #include "core/fill_plan.h"
 #include "core/fmm.h"
 #include "core/half.h"
@@ -71,6 +72,12 @@ struct ArrivalInput {
 	// 点の x・y は、かたまりの中心からの位置（px）。自動ブリッジの代わりに、part_gap px までの隙間だけを橋でつなぐ
 	bool split_parts = false;
 	double part_gap = 0.0;
+	// 分け方（S16）。色で分けるときは part_gap を使わず、かたまりどうしが触れる。color はアルファで割った後の色（0xRRGGBB、出力の大きさ）
+	// 色で分けるときと、順番に色を使うとき（明るい順・暗い順）だけ渡す
+	PartSplit part_split = PartSplit::Apart;
+	Image<uint32_t> color;
+	double part_color = 0.15;	 // 色の差（0〜1）
+	double part_min_area = 0.0;	 // これより小さい色は、となりに入れる（出力の px）
 	bool pack_parts = false;  // GPU に送る A に、始点の強さの代わりにかたまりの番号を入れる
 
 	// 動きの跡（S15）：点に移動を付けたときの、点ごとの跡（動かない点は1つだけの跡）。空なら points を使う
@@ -108,6 +115,8 @@ struct ArrivalField {
 	ImageF band;	// 輪郭を先に（S10）：縁の帯（1 = 帯。計算解像度の大きさ。使わなければ空）
 	Image<int32_t> part;	  // かたまりの番号（計算解像度の大きさ。使わなければ空。S12）
 	std::vector<Part> parts;  // かたまり（計算解像度の px）
+	std::vector<Source> loose;	// かたまりの数の上限を超えた形の始点
+	bool touching = false;		// かたまりどうしが触れている（色で分けた。S16）
 	std::vector<uint16_t> map_half;	 // 速度マップ（無ければ空）
 	std::vector<uint16_t> shape_half, bridge_half;	// 確認表示用
 	AutoBridgeStats bridges;

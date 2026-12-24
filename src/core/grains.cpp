@@ -135,10 +135,11 @@ void pose_grains(const std::vector<GrainSite>& sites, const std::vector<GrainLiv
 		put_split(&q[8], s.x, 64.0);
 		put_split(&q[10], s.y, 64.0);
 		float rgb[3] = { 1.0f, 1.0f, 1.0f };
+		if (p.tint == GrainTint::Fill && g.own) std::copy(g.rgb, g.rgb + 3, rgb);
 		if (p.tint == GrainTint::Color) std::copy(p.color, p.color + 3, rgb);
 		if (p.tint == GrainTint::Mix) mixed_color(hash01(g.site, 5, p.seed + 91u), rgb);
 		for (int i = 0; i < 3; i++) q[12 + i] = float_to_half(rgb[i] * shade);
-		q[15] = float_to_half(p.tint == GrainTint::Fill ? 1.0f : 0.0f);
+		q[15] = float_to_half(p.tint == GrainTint::Fill && !g.own ? 1.0f : 0.0f);
 		out.data.insert(out.data.end(), q, q + 16);
 		out.count++;
 		const float r = static_cast<float>(std::max(length, thick) * (p.kind == GrainKind::Paper ? 1.42 : p.kind == GrainKind::Spark ? 1.3 : 1.0) + 1.5);

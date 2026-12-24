@@ -42,6 +42,8 @@ void value_seeds(const ImageF& value, const ImageF& alpha, double duration, doub
 //   外周：形の縁（透明な所や画像の端と接するピクセル）から同時に始まる
 enum class EdgeMode { Direction = 0, Outline = 1 };
 // own_start：かたまりごとに、線が最初に触れた時を0にする（かたまりごとの遅延。S12）
-void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start = false);
+// part：番号の違う所は、別の形と見なす（色ごと。S16）
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start = false,
+				const Image<int32_t>* part = nullptr);
 
 } // namespace af2

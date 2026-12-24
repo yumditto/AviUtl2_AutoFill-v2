@@ -22,7 +22,12 @@ FILTER_ITEM_SELECT::ITEM g_ease_list[] = {
 	{ L"直線", kEaseLinear }, { L"加速", kEaseIn }, { L"減速", kEaseOut }, { L"加速して減速", kEaseInOut }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_part_order_list[] = {
 	{ L"左から", kPartLeft },	   { L"右から", kPartRight },	  { L"上から", kPartTop },	   { L"下から", kPartBottom },	 { L"中央から", kPartCenter },
-	{ L"外側から", kPartOutside }, { L"大きい順", kPartLarge }, { L"小さい順", kPartSmall }, { L"ランダム", kPartRandom }, { nullptr, 0 } };
+	{ L"外側から", kPartOutside }, { L"大きい順", kPartLarge }, { L"小さい順", kPartSmall },
+	{ L"明るい順", kPartBright }, { L"暗い順", kPartDark },		{ L"ランダム", kPartRandom }, { nullptr, 0 } };
+// S16
+FILTER_ITEM_SELECT::ITEM g_exit_list[] = { { L"なし", kExitNone }, { L"通った順に消える", kExitFollow }, { L"巻き戻す", kExitRewind }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_part_split_list[] = {
+	{ L"離れた部分", kSplitApart }, { L"色の境目", kSplitColor }, { L"同じ色を一緒に", kSplitSameColor }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_source_list[] = {
 	{ L"点", kSourcePoints }, { L"ノイズ", kSourceNoise }, { L"レイヤー", kSourceLayer },
 	{ L"辺", kSourceEdge },	  { L"明るさ", kSourceBrightness }, { nullptr, 0 } };
@@ -335,6 +340,18 @@ State* build() {
 	b.reset_button();
 
 	//------------------------------------------------------------------
+	// 退場（S16）：クリップの終わりに合わせて消える
+	b.add<FILTER_ITEM_GROUP>(L"退場", false);
+	it.exit_kind = b.add<FILTER_ITEM_SELECT>(L"退場::種類", kExitNone, g_exit_list);
+	it.exit_length = b.track(L"退場::長さ", 1.0, 0.01, 600.0, 0.01);
+	it.exit_ease = b.add<FILTER_ITEM_SELECT>(L"退場::イージング", kEaseLinear, g_ease_list);
+	it.exit_power = b.track(L"退場::強さ", 3.0, 1.0, 10.0, 0.01);
+	for (LPCWSTR target : { L"退場::長さ", L"退場::イージング", L"退場::強さ" }) b.hide(target, L"退場::種類", Op::EQUAL, kExitNone);
+	b.hide(L"退場::強さ", L"退場::イージング", Op::EQUAL, kEaseLinear);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
 	// ノイズ始点
 	b.add<FILTER_ITEM_GROUP>(L"ノイズ始点", false);
 	b.hide(L"ノイズ始点", L"始点", Op::NOT_EQUAL, kSourceNoise);
@@ -383,12 +400,18 @@ State* build() {
 	// 項目の内部の名前は「かたまり::」のまま（保存したプロジェクトの値を残すため）
 	b.add<FILTER_ITEM_GROUP>(L"分割ディレイ", false);
 	it.parts_on = b.add<FILTER_ITEM_CHECK>(L"かたまり::オン", false);
+	it.part_split = b.add<FILTER_ITEM_SELECT>(L"かたまり::分け方", kSplitApart, g_part_split_list);	 // S16
+	it.part_color = b.track(L"かたまり::色の差", 15.0, 1.0, 100.0, 0.1);
+	it.part_min = b.track(L"かたまり::小さい色をまとめる", 12.0, 0.0, 1000.0, 0.1, L"なし");
 	it.part_delay = b.track(L"かたまり::遅延", 0.1, 0.0, 10.0, 0.01);
 	it.part_order = b.add<FILTER_ITEM_SELECT>(L"かたまり::順番", kPartLeft, g_part_order_list);
 	it.part_seed = b.track(L"かたまり::シード", 0.0, 0.0, kSeedMax, 1.0);
 	it.part_gap = b.track(L"かたまり::まとめる距離", 0.0, 0.0, 1000.0, 0.1, L"なし");
-	for (LPCWSTR target : { L"かたまり::遅延", L"かたまり::順番", L"かたまり::シード", L"かたまり::まとめる距離" })
+	for (LPCWSTR target : { L"かたまり::分け方", L"かたまり::色の差", L"かたまり::小さい色をまとめる", L"かたまり::遅延", L"かたまり::順番", L"かたまり::シード", L"かたまり::まとめる距離" })
 		b.hide(target, L"かたまり::オン", Op::EQUAL, 0);
+	b.hide(L"かたまり::色の差", L"かたまり::分け方", Op::EQUAL, kSplitApart);
+	b.hide(L"かたまり::小さい色をまとめる", L"かたまり::分け方", Op::EQUAL, kSplitApart);
+	b.hide(L"かたまり::まとめる距離", L"かたまり::分け方", Op::NOT_EQUAL, kSplitApart);
 	b.hide(L"かたまり::シード", L"かたまり::順番", Op::NOT_EQUAL, kPartRandom);
 
 	b.reset_button();

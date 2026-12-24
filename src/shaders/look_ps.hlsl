@@ -10,6 +10,7 @@ Texture2D<float4> backdrop : register(t5);
 
 #include "surface.hlsli"
 #include "tip.hlsli"
+#include "exit.hlsli"
 
 float4 lerp4(float4 a, float4 b, float4 c, float4 d, float2 f) { return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y); }
 
@@ -41,7 +42,9 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		// 先端のたまり：先端で1、たまりの幅の2.5倍で0
 		float tip = 0.0;
 		if (!arrival_never(a)) {
-			float d = (now_t(part_of(a)) - arrival_t(a)) * a.b + tip_shift(pos.xy);
+			float shift = tip_shift(pos.xy);
+			float d = (now_t(part_of(a)) - arrival_t(a)) * a.b + shift;
+			d = min(max(d, 0.0), max(exit_distance(part_of(a), arrival_t(a), a.b, shift), 0.0));
 			float k = 1.0 - saturate(d / (pool * 2.5));
 			tip = k * k;
 		}

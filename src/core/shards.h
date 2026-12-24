@@ -59,7 +59,7 @@ struct ShardFrame {
 	TileTable tiles;
 	bool settled = false;  // 全部落ち着いた（動かさなくてよい）
 };
-// now[p]：かたまり p の今の t（かたまりごとでなければ1つ）
-void pose_shards(const ShardMap& map, const std::vector<double>& now, const ShardPose& pose, ShardFrame& out);
+// now[p]：かたまり p の今の t（かたまりごとでなければ1つ）。gone[p]：退場の先端の t（S16。空なら退場なし）。先端が来たら逆の動きで消える
+void pose_shards(const ShardMap& map, const std::vector<double>& now, const std::vector<double>& gone, const ShardPose& pose, ShardFrame& out);
 
 } // namespace af2

@@ -13,28 +13,29 @@
 
 namespace af2 {
 
-void split_parts(const ImageF& reach, Image<int32_t>& part, std::vector<Part>& parts, int threads) {
+void split_parts(const ImageF& reach, Image<int32_t>& part, std::vector<Part>& parts, std::vector<Source>& loose, int threads) {
 	const int w = reach.width, h = reach.height;
 	Image<uint8_t> mask(w, h, 0);
 	for (size_t i = 0; i < mask.pixels.size(); i++) mask.pixels[i] = reach.pixels[i] >= 0.5f ? 1 : 0;
 	std::vector<int32_t> label;
-	const int count = std::min(label_components(mask, label), kMaxParts);
+	const int all = label_components(mask, label), count = std::min(all, kMaxParts);
+	loose.clear();
 	part = Image<int32_t>(w, h, 0);
 	parts.assign(1, Part{ 0.0, 0.0, static_cast<double>(w), static_cast<double>(h), 0.0 });
 	if (count <= 0) return;
 	const double inf = std::numeric_limits<double>::infinity();
 	parts.assign(static_cast<size_t>(count), Part{ inf, inf, -inf, -inf, 0.0 });
+	int32_t next = count;  // 番号は、左上から出てくる順に付いている
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
 			int32_t& id = label[mask.index(x, y)];
 			if (id < 0) continue;
+			if (id == next) {
+				loose.push_back(Source{ x + 0.5, y + 0.5, 1.0, 0.0, count - 1 });
+				next++;
+			}
 			id = std::min(id, count - 1);
-			Part& p = parts[static_cast<size_t>(id)];
-			p.x0 = std::min(p.x0, static_cast<double>(x));
-			p.y0 = std::min(p.y0, static_cast<double>(y));
-			p.x1 = std::max(p.x1, x + 1.0);
-			p.y1 = std::max(p.y1, y + 1.0);
-			p.area += 1.0;
+			parts[static_cast<size_t>(id)].add(x, y);
 		}
 	}
 	if (count == 1) return;	 // 番号は全部0
@@ -51,6 +52,26 @@ std::vector<double> part_ranks(const std::vector<Part>& parts, PartOrder order, 
 	const size_t n = parts.size();
 	std::vector<double> rank(n, 0.0);
 	if (n <= 1) return rank;
+	if (parts[0].group >= 0) {
+		// 同じ色を一緒に：合わせた物どうしの順位を、それぞれのかたまりに付ける
+		std::vector<Part> whole;
+		for (const Part& p : parts) {
+			if (static_cast<size_t>(p.group) >= whole.size()) whole.resize(static_cast<size_t>(p.group) + 1, Part{ 1e30, 1e30, -1e30, -1e30 });
+			Part& q = whole[static_cast<size_t>(p.group)];
+			const double area = q.area + p.area, k = area > 0.0 ? p.area / area : 0.0;
+			q.x0 = std::min(q.x0, p.x0);
+			q.y0 = std::min(q.y0, p.y0);
+			q.x1 = std::max(q.x1, p.x1);
+			q.y1 = std::max(q.y1, p.y1);
+			q.r += (p.r - q.r) * k;
+			q.g += (p.g - q.g) * k;
+			q.b += (p.b - q.b) * k;
+			q.area = area;
+		}
+		const std::vector<double> of = part_ranks(whole, order, seed, width, height);
+		for (size_t i = 0; i < n; i++) rank[i] = of[static_cast<size_t>(parts[i].group)];
+		return rank;
+	}
 	std::vector<size_t> at(n);
 	std::iota(at.begin(), at.end(), size_t{ 0 });
 	if (order == PartOrder::Random) {
@@ -75,10 +96,14 @@ std::vector<double> part_ranks(const std::vector<Part>& parts, PartOrder order, 
 		case PartOrder::Outside: return -std::hypot(p.cx() - width * 0.5, p.cy() - height * 0.5);
 		case PartOrder::Large: return -p.area;
 		case PartOrder::Small: return p.area;
+		case PartOrder::Bright: return -p.luma();
+		case PartOrder::Dark: return p.luma();
 		default: return p.cx();
 		}
 	};
-	const double same = order == PartOrder::Large || order == PartOrder::Small ? 0.0 : 1.0;
+	const double same = order == PartOrder::Large || order == PartOrder::Small	? 0.0
+						: order == PartOrder::Bright || order == PartOrder::Dark ? 0.5 / 255.0
+																				 : 1.0;
 	std::vector<double> keys(n);
 	for (size_t i = 0; i < n; i++) keys[i] = key(parts[i]);
 	std::stable_sort(at.begin(), at.end(), [&](size_t a, size_t b) { return keys[a] < keys[b]; });
@@ -174,6 +199,7 @@ void build_part_table(const std::vector<PartClock>& clocks, const std::vector<st
 		put_part_value(&out[(n + p) * 4], c.t_min, t_scale);
 		put_part_value(&out[(n + p) * 4 + 2], c.t_max, t_scale);
 		put_part_value(&out[(2 * n + p) * 4], c.sec_k, 1.0);
+		put_part_value(&out[(2 * n + p) * 4 + 2], c.t_out, t_scale);
 	}
 	for (size_t r = 0; r < rows.size(); r++) {
 		for (size_t p = 0; p < n; p++) {

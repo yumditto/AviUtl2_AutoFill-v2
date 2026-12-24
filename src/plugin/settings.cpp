@@ -39,7 +39,14 @@ Settings read_settings() {
 	s.trail = ui.trail->value;
 	s.loop = ui.loop->value;
 	s.loop_period = std::max(ui.loop_period->value, 0.01);
+	s.exit.kind = ui.exit_kind->value;
+	s.exit.length = std::max(ui.exit_length->value, 0.01);
+	s.exit.ease_mode = ui.exit_ease->value;
+	s.exit.ease_power = std::clamp(ui.exit_power->value, 1.0, 10.0);
 	s.parts_on = ui.parts_on->value;
+	s.part_split = ui.part_split->value;
+	s.part_min = std::max(ui.part_min->value, 0.0);
+	s.part_color = std::clamp(ui.part_color->value / 100.0, 0.01, 1.0);
 	s.part_delay = std::max(ui.part_delay->value, 0.0);
 	s.part_order = ui.part_order->value;
 	s.part_seed = static_cast<uint32_t>(std::lround(std::max(ui.part_seed->value, 0.0)));

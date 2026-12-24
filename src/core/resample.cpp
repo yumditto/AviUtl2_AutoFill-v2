@@ -104,7 +104,7 @@ void keep_specks(const ImageF& from, ImageF& to, int threads) {
 	for (const auto& [i, a] : lost) to.pixels[i] = std::max(to.pixels[i], a);
 }
 
-ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads) {
+ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads, const Image<int32_t>* from, const Image<int32_t>* to) {
 	if (t.empty() || width <= 0 || height <= 0) return ImageF();
 	const auto tx = make_taps(t.width, width), ty = make_taps(t.height, height);
 	ImageF out(width, height, kNever);
@@ -115,7 +115,7 @@ ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int 
 				for (const Tap& a : ty[static_cast<size_t>(y)])
 					for (const Tap& b : tx[static_cast<size_t>(x)]) {
 						const float v = t.at(b.index, a.index);
-						if (v == kNever) continue;
+						if (v == kNever || (from && to && from->at(b.index, a.index) != to->at(x, y))) continue;
 						const double w = static_cast<double>(a.weight) * b.weight;
 						sum += v * w;
 						wsum += w;

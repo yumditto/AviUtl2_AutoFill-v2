@@ -19,6 +19,7 @@
 #include "core/arrival.h"
 #include "core/char_order.h"
 #include "core/color_channel.h"
+#include "core/exit_time.h"
 #include "core/fill.h"
 #include "core/fill_plan.h"
 #include "core/half.h"
@@ -200,6 +201,11 @@ double extend_distance(const Settings& s) {
 	return px;
 }
 
+// かたまりの分け方か順番に、元画像の色を使う（S16）
+bool use_part_color(const Settings& s) {
+	return s.parts_on && (s.part_split != ui::kSplitApart || s.part_order == ui::kPartBright || s.part_order == ui::kPartDark);
+}
+
 // 入力の画像と設定から T を用意する（同じ物があれば使い回す）。計算できないときは nullptr
 // soft_px：進行度100%の t = T の最大 + これ（動きの跡で使う）
 ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const FrameClock& clock, const std::function<double(double)>& sec_to_t,
@@ -209,7 +215,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	static thread_local std::vector<uint8_t> t_alpha;
 	std::vector<PIXEL_RGBA>& pixels = t_pixels;	 // thread_local を毎回引かないように、参照で持つ
 	std::vector<uint8_t>& alpha8 = t_alpha;
-	const bool need_color = s.source == ui::kSourceBrightness || s.map_flow || s.map_image || s.wall_mode != ui::kWallNone;
+	const bool need_color = s.source == ui::kSourceBrightness || s.map_flow || s.map_image || s.wall_mode != ui::kWallNone || use_part_color(s);
 	const size_t n_px = static_cast<size_t>(w) * static_cast<size_t>(h);
 	timer.end(kStagePlan);
 	ArrivalCache& c = cache_slot(d, CacheId{ v->object->id, v->object->index });
@@ -357,7 +363,15 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	hf.add(s.border_expand);
 	// かたまりごと（S12）：自動ブリッジの代わりに、まとめる距離までをつなぐ
 	hf.add(s.parts_on);
-	if (s.parts_on) {
+	const bool part_color = use_part_color(s), by_color = s.parts_on && s.part_split != ui::kSplitApart;
+	hf.add(part_color);
+	if (part_color) hf.add(input.color_hash);
+	if (by_color) {
+		// 色ごと（S16）：触れている色どうしを分ける
+		hf.add(s.part_split);
+		hf.add(s.part_color);
+		hf.add(s.part_min);
+	} else if (s.parts_on) {
 		hf.add(s.part_gap);
 	} else {
 		hf.add(s.bridge_auto);
@@ -504,6 +518,14 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		in.wall = line_walls(in.alpha, own_channel(ui::kChannelLuma), s.wall_mode == ui::kWallDark, s.wall_threshold);
 	in.split_parts = s.parts_on;
 	in.part_gap = s.part_gap;
+	in.part_split = static_cast<PartSplit>(by_color ? s.part_split : ui::kSplitApart);
+	in.part_color = s.part_color;
+	in.part_min_area = s.part_min * s.part_min;
+	if (part_color && !reuse_field) {
+		in.color = Image<uint32_t>(w, h);
+		for (size_t i = 0; i < pixels.size(); i++)
+			in.color.pixels[i] = static_cast<uint32_t>(pixels[i].r) << 16 | static_cast<uint32_t>(pixels[i].g) << 8 | pixels[i].b;
+	}
 	in.pack_parts = pack_parts;
 	for (int k = 0; k < s.point_count; k++) {
 		const auto& p = s.points[k];
@@ -787,7 +809,9 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 	const bool result_view = s.view == ui::kViewResult;
 	const bool part_on = s.parts_on && s.view != ui::kViewSeeds;
 	const bool map_base = s.composite == ui::kCompositeSpeedMap && s.output == ui::kOutputResult;
-	const bool waiting = result_view && !map_base && !part_on && clock.now(delay_sec, 1.0).t <= 0.0;
+	// 退場（S16）の最後のフレームは、何も残さない
+	const bool at_end = result_view && s.exit.kind != ui::kExitNone && clock.clip_sec > 0.0 && clock.frame_sec >= clock.clip_sec - 1e-9;
+	const bool waiting = result_view && !map_base && (at_end || (!part_on && clock.now(delay_sec, 1e9, 0.0).t <= 0.0));
 	// 進行度100%の t：見えている所の T の最大に、先端が柔らかい分（網点の幅・縁のぼかし・ゆらぎ・アンチエイリアス）と、
 	// 先端の後ろで変わり続ける分（ゆがみ・水彩のたまり・つやの丸み・光の尾・かけらの動き・手描きのすき間）を足す。
 	// 足さないと、100%になった瞬間に残りの網点などが一気に埋まる（実機の動画。個別オブジェクトのパーツごとにカクつく）
@@ -820,26 +844,29 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		VisibleRange visible;
 	};
 	std::vector<PartNow> clocks;
+	std::vector<double> ranks(1, 0.0);	// かたまりの順位
+	double last_rank = 0.0;
 	if (part_on && !c.part_visible.empty()) {
-		const std::vector<double> ranks = part_ranks(c.parts, static_cast<PartOrder>(s.part_order), s.part_seed, w, h);
+		ranks = part_ranks(c.parts, static_cast<PartOrder>(s.part_order), s.part_seed, w, h);
+		last_rank = *std::max_element(ranks.begin(), ranks.end());
 		for (size_t p = 0; p < c.parts.size(); p++) {
 			PartNow n;
 			n.visible = c.part_visible[p];
 			n.full = full_of(n.visible, p);
-			n.now = clock.now(delay_sec + ranks[p] * s.part_delay, n.full);
+			n.now = clock.now(delay_sec + ranks[p] * s.part_delay, n.full, last_rank * s.part_delay);
 			clocks.push_back(n);
 		}
 	} else {
 		PartNow n;
 		n.visible = c.visible;
 		n.full = full_of(c.visible, 0);
-		n.now = clock.now(delay_sec, n.full);
+		n.now = clock.now(delay_sec, n.full, 0.0);
 		clocks.push_back(n);
 	}
 	const Now now = clocks[0].now;	// かたまりごとでないときの今
 	double t_full = full_of(c.visible, 0);
 	for (const PartNow& n : clocks) t_full = std::max(t_full, n.full);
-	const bool started = std::any_of(clocks.begin(), clocks.end(), [](const PartNow& n) { return n.now.t > 0.0; });
+	const bool started = !at_end && std::any_of(clocks.begin(), clocks.end(), [](const PartNow& n) { return n.now.t > 0.0; });
 	record.t = now.t;
 	record.t_full = clocks[0].full;
 	record.all_reached = c.visible.all_reached;
@@ -849,6 +876,49 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			return bands_full({ Band{ static_cast<float>(n.now.t), -1e30f } }, n.visible, soft);
 		});
 	};
+
+	// 退場（S16）：通った順に消す先端の t を、塗りとかたまりごとに決める（巻き戻しは、clock が時刻を戻している）。
+	// あとから出た塗りほど先に消えるので、出るときと同じように下の色が尾を引く。line は最後の先端（ここを過ぎると何も残らない）
+	struct {
+		bool on = false;	  // 先端がもう入ってきた（まだなら、いつもと同じ絵）
+		ExitPlan plan;
+		double lead = 0.0, soft = 0.0, last_delay = 0.0;  // 先端の前の幅、後ろの幅、最後に消える塗りの遅れ
+		int last = -1;							  // 最後に消える塗り
+		std::vector<double> fill[ui::kMaxFills], line;
+	} leave;
+	if (started && s.exit.kind == ui::kExitFollow && clock.clip_sec > 0.0) {
+		double wait[ui::kMaxFills] = {}, late = 0.0;
+		for (int k = 0; k < s.fill_count; k++)
+			if (s.fills[k].on && s.fills[k].end <= 0.0) late = std::max(late, s.fills[k].start / 100.0 * s.fills[k].duration);
+		for (int k = 0; k < s.fill_count; k++) {
+			wait[k] = std::max(late - s.fills[k].start / 100.0 * s.fills[k].duration, 0.0);
+			if (!s.fills[k].on || (leave.last >= 0 && wait[k] <= leave.last_delay)) continue;
+			leave.last_delay = wait[k];
+			leave.last = k;
+		}
+		const double spread = char_rank_last(obj->num, static_cast<CharOrder>(s.char_order)) * s.char_delay + last_rank * s.part_delay + leave.last_delay;
+		leave.plan = plan_exit(clock.clip_sec, s.exit.length, spread, s.grain.amount > 0.0 && s.output == ui::kOutputResult ? s.grain.life : 0.0);
+		const double edge = std::max(s.edge_blur * 0.5, 0.5) + shift_px, shard = s.shard.size > 0.0 ? s.shard.width : 0.0;
+		// 先端の前で見た目が変わる幅
+		leave.lead = edge + std::max({ s.line_width, s.light.amount > 0.0 ? s.light.reach() : 0.0, s.gloss.amount > 0.0 ? s.gloss.round : 0.0,
+									   s.water.amount > 0.0 ? s.water.pool * 2.5 : 0.0, s.warp.amount > 0.0 ? s.warp.width : 0.0 });
+		leave.soft = edge + s.tip.width + shard;
+		for (int k = 0; k < s.fill_count; k++)
+			if (s.fills[k].on && !s.fills[k].keep_shape) leave.soft = std::max(leave.soft, edge + s.tip.width + shard + s.fills[k].grow);
+		const ProgressTimeline& ease = exit_timeline(d, s);
+		auto front = [&](size_t p, double delay) {
+			const double t = exit_front(ease, leave.plan.progress(clock.frame_sec, delay_sec + ranks[p] * s.part_delay + delay), leave.lead, clocks[p].visible.t_max + leave.soft);
+			leave.on = leave.on || t > kNoExit;
+			return t;
+		};
+		for (size_t p = 0; p < clocks.size(); p++) {
+			leave.line.push_back(front(p, leave.last_delay));
+			// かけらは、最後の先端が来てから動き、離れ終わったら消える
+			for (int k = 0; k < s.fill_count; k++) leave.fill[k].push_back(front(p, wait[k]) - (wait[k] >= leave.last_delay ? shard : 0.0));
+		}
+	}
+	// 先端が形の中にある（まだ消え終わっていないかたまりがある）
+	const bool leaving = leave.on && std::any_of(leave.line.begin(), leave.line.end(), [](double t) { return t < 1e29; });
 
 	// 描く塗りを決める。見えない塗り（始まっていない、上の塗りに全部隠れる）は描かない（src/core/fill_plan.h）
 	// 順序の小さい方から（同じなら塗りの番号順）
@@ -876,13 +946,17 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			// 先端から1になるまでの px。網点の先端では、縁のぼかしは使わない（render_ps.hlsl の band_cover）
 			const double soft = (s.tip.width > 0.0f ? s.tip.width : std::max(s.edge_blur * 0.5, 0.5)) + shift_px;
 			p.full = true;
-			for (const PartNow& n : clocks) {
+			for (size_t i = 0; i < clocks.size(); i++) {
+				const PartNow& n = clocks[i];
 				// 帯を作るときの「秒 → t」。今の秒ちょうどは今の t（進行度100%で全部埋めるため）
 				auto t_of_sec = [&](double sec) { return sec >= n.now.sec - 1e-9 ? n.now.t : clock.t_at(sec, n.full); };
 				bands[k].push_back(make_bands(n.now.sec, f.start, f.end, f.repeat, f.duration, t_of_sec));
 				const auto& b = bands[k].back();
-				p.started = p.started || std::any_of(b.begin(), b.end(), [](const Band& x) { return x.t_start > -1e29f; });
-				p.full = p.full && bands_full(b, n.visible, soft);
+				const double out = leave.on ? leave.fill[k][i] : kNoExit;
+				// 絵の切りかえで元の絵を消す塗りは、消えたあとも「次の絵に変わった所」を描く
+				const bool gone = out > 1e29 && !(p.original && next.on && s.switch_base == ui::kSwitchErase);
+				p.started = p.started || (!gone && std::any_of(b.begin(), b.end(), [](const Band& x) { return x.t_start > -1e29f; }));
+				p.full = p.full && bands_full(b, n.visible, soft) && !(out > -1e29);
 			}
 			p.grow = f.grow;
 			p.blur = f.blur;
@@ -894,12 +968,13 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 	}
 	// 先端の縁取り（S10）：先端がまだ形の中にあるときだけ
 	const bool draw_line = started && s.line_width > 0.0 && s.line_opacity > 0.0 &&
-						   !passed(s.line_width + std::max(s.edge_blur * 0.5, 0.5) + shift_px);
+						   (leaving || !passed(s.line_width + std::max(s.edge_blur * 0.5, 0.5) + shift_px));
 	// 塗りを重ねた後の見た目（S12）：水彩とつやは塗りがある間ずっと、ゆがみは先端が落ち着くまで
 	const bool use_look = !plan.draw.empty() && (s.water.amount > 0.0 || s.gloss.amount > 0.0);
-	const bool use_warp = started && s.warp.amount > 0.0 && !passed(s.warp.width);
+	const bool use_warp = started && s.warp.amount > 0.0 && (leaving || !passed(s.warp.width));
 	// 先端の光（S13）：光らせる先端を [行][かたまり] に並べる。まだ無い先端と、尾まで通り過ぎた先端は除く
 	std::vector<std::vector<Band>> fronts;
+	size_t front_in = 0;  // ここまでが出るときの先端。後ろは退場の先端（S16）
 	if (started && result_view && s.light.amount > 0.0 && s.output == ui::kOutputResult) {
 		auto add_front = [&](auto&& t_of) {
 			std::vector<Band> row;
@@ -921,6 +996,17 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			}
 		}
 	}
+	front_in = fronts.size();
+	if (started && result_view && leaving && s.light.amount > 0.0 && s.output == ui::kOutputResult) {
+		auto add_exit = [&](const std::vector<double>& t) {
+			if (t.empty() || static_cast<int>(fronts.size()) >= kMaxBands) return;
+			fronts.emplace_back();
+			for (double x : t) fronts.back().push_back(Band{ static_cast<float>(x), -1e30f });
+		};
+		if (s.light.front == ui::kFrontNow) add_exit(leave.line);
+		for (int k = 0; k < s.fill_count; k++)
+			if (s.fills[k].on && (s.light.front == ui::kFrontAll || s.light.front == ui::kFrontFill1 + k)) add_exit(leave.fill[k]);
+	}
 	const bool draw_light = !fronts.empty();
 	// 手描きのすき間（S15）：塗りがある間ずっと。後で埋めるときは、埋まり終わるまで
 	const bool use_ink = started && s.stroke.on && !(s.stroke.settle && passed(ink_px));
@@ -930,13 +1016,17 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 	if (use_shards) {
 		std::vector<double> t_now;
 		for (const PartNow& n : clocks) t_now.push_back(n.now.t);
-		pose_shards(c.shards, t_now, s.shard_pose, shards);
+		pose_shards(c.shards, t_now, leave.on ? leave.line : std::vector<double>(), s.shard_pose, shards);
 		use_shards = !shards.settled;
 	}
 	// 粒（S15）：今飛んでいる物
 	GrainFrame grains;
 	if (started && result_view && s.grain.amount > 0.0 && s.output == ui::kOutputResult) {
 		std::vector<GrainLive> live;
+		// 退場の粒の色：最後に消える塗りの色（出た所の塗りは、もう消えている）。元画像・レイヤーの塗りは、元画像から取る
+		const FillSetting* last_fill = leave.on && leave.last >= 0 ? &s.fills[leave.last] : nullptr;
+		std::vector<float> last_gradient;
+		if (last_fill && last_fill->mode == ui::kFillGradient) build_gradient_lut(last_fill->gradient, 256, last_gradient);
 		auto site = c.grains.begin();
 		for (size_t p = 0; p < clocks.size(); p++) {
 			const Now& n = clocks[p].now;
@@ -947,6 +1037,30 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			for (auto it = from; it != end && it->t < n.t; ++it) {
 				const double age = n.sec - clock.sec_at(it->t, clocks[p].full);
 				if (age >= 0.0 && age < s.grain.life) live.push_back(GrainLive{ static_cast<int>(it - c.grains.begin()), age });
+			}
+			if (leave.on) {
+				const double delay = delay_sec + ranks[p] * s.part_delay + leave.last_delay, full = clocks[p].visible.t_max + leave.soft;
+				const double before = exit_front(exit_timeline(d, s), leave.plan.progress(clock.frame_sec - s.grain.life, delay), leave.lead, full);
+				const auto first = std::lower_bound(site, end, before, [](const GrainSite& g, double t) { return g.t < t; });
+				for (auto it = first; it != end && it->t < leave.line[p]; ++it) {
+					if (it->t >= n.t) break;	 // まだ出ていない所
+					GrainLive g{ static_cast<int>(it - c.grains.begin()), 0.0 };
+					g.age = clock.frame_sec - leave.plan.sec_at(exit_reaching(exit_timeline(d, s), it->t, leave.lead, full), delay);
+					if (g.age < 0.0 || g.age >= s.grain.life) continue;
+					if (last_fill && last_fill->mode == ui::kFillColor) {
+						g.own = true;
+						g.rgb[0] = last_fill->color.r / 255.0f;
+						g.rgb[1] = last_fill->color.g / 255.0f;
+						g.rgb[2] = last_fill->color.b / 255.0f;
+					} else if (!last_gradient.empty()) {
+						const float u = gradient_u(static_cast<Mapping>(last_fill->mapping), static_cast<float>(n.sec - g.age), static_cast<float>(clock.sec_at(it->t, clocks[p].full)),
+												   clocks[p].visible.t_max, it->t, clocks[p].visible.t_min, static_cast<float>(last_fill->duration));
+						const float* rgb = &last_gradient[static_cast<size_t>(std::lround(u * 255.0f)) * 4];
+						g.own = true;
+						std::copy(rgb, rgb + 3, g.rgb);
+					}
+					live.push_back(g);
+				}
 			}
 			site = end;
 		}
@@ -988,7 +1102,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 
 	// かたまりごとの表（S12。src/core/parts.h）：今の秒と t、描く塗りの帯、縁取りの帯
 	std::vector<uint16_t> part_table;
-	int part_rows = 0, part_row[ui::kMaxFills] = {}, line_row = 0, front_row = 0;
+	int part_rows = 0, part_row[ui::kMaxFills] = {}, stay_row[ui::kMaxFills] = {}, line_row = 0, front_row = 0;
 	double part_sec_scale = 1.0;
 	if (part_on) {
 		std::vector<PartClock> heads;
@@ -1000,22 +1114,37 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			pc.t_max = n.visible.t_max;
 			// 秒の表は画像全体の100%で作ってあるので、かたまりの100%に合わせて T を伸ばす
 			pc.sec_k = clock.per_full ? t_full / n.full : 1.0;
+			if (leave.on) pc.t_out = leave.line[heads.size()] - (s.shard.size > 0.0 ? s.shard.width : 0.0);
 			heads.push_back(pc);
 			part_sec_scale = std::max(part_sec_scale, std::abs(n.now.sec));
 		}
 		std::vector<std::vector<Band>> rows;
-		for (int k : plan.draw) {
-			part_row[k] = kPartHeadRows + static_cast<int>(rows.size());
+		// 退場の先端の行（t が空なら、退場なし）
+		auto add_out = [&](const std::vector<double>& t) {
+			rows.emplace_back();
+			for (size_t p = 0; p < clocks.size(); p++) rows.back().push_back(Band{ t.empty() ? kNoExit : static_cast<float>(t[p]), -1e30f });
+		};
+		auto add_bands = [&](int k) {
+			const int first = kPartHeadRows + static_cast<int>(rows.size());
 			const size_t count = bands[k][0].size();
 			for (size_t b = 0; b < count; b++) {
 				rows.emplace_back();
 				for (const auto& part_bands : bands[k]) rows.back().push_back(part_bands[b]);
 			}
+			return first;
+		};
+		for (int k : plan.draw) {
+			part_row[k] = add_bands(k);
+			add_out(leave.fill[k]);
+			if (!leave.on || !next.on) continue;
+			stay_row[k] = add_bands(k);	 // 絵の切りかえで、元の絵を消す所（退場しない）
+			add_out({});
 		}
 		line_row = kPartHeadRows + static_cast<int>(rows.size());
 		if (draw_line) {
 			rows.emplace_back();
 			for (const PartNow& n : clocks) rows.back().push_back(Band{ n.now.t > 0.0 ? static_cast<float>(n.now.t) : -1e30f, -1e30f });
+			add_out(leave.line);
 		}
 		front_row = kPartHeadRows + static_cast<int>(rows.size());
 		rows.insert(rows.end(), fronts.begin(), fronts.end());
@@ -1123,7 +1252,8 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		float part_sec, bleed;
 		float bleed_size;
 		uint32_t bleed_seed;
-		int switch_on, unused;
+		int switch_on;
+		float t_out;
 		float bands[kMaxBands][4];
 	};
 	static_assert(sizeof(RenderParams) == 176 + kMaxBands * 16, "constant buffer size");
@@ -1179,7 +1309,8 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		rp.bleed = static_cast<float>(s.water.bleed);
 		rp.bleed_size = static_cast<float>(s.water.size);
 		rp.bleed_seed = s.water.seed;
-		rp.switch_on = next.on ? 1 : 0;
+		rp.switch_on = (next.on ? 1 : 0) | (part_on && s.part_split != ui::kSplitApart ? 2 : 0);
+		rp.t_out = leave.on ? static_cast<float>(leave.fill[k][0]) : kNoExit;
 		return rp;
 	};
 	// 塗り方「レイヤー」の画像（S9）。使わない塗りと読めないときは1×1の透明
@@ -1309,6 +1440,8 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			const int white = free_work(-1);
 			rp.fill_mode = ui::kFillColor;
 			for (float& x : rp.color) x = 1.0f;
+			rp.t_out = kNoExit;
+			if (leave.on) rp.part_row = stay_row[k];
 			ok = render_fill(rp, kNone, work(white), L"絵の切りかえ") && (f.blur <= 0.0 || blur_image(kWork[white], f.blur, f.keep_shape, L"ぼかし")) &&
 				 add_to(reveal, white, ui::kBlendNormal, f.opacity, L"絵の切りかえ");
 		}
@@ -1330,12 +1463,14 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		float warp_width, warp_size, warp_time;
 		uint32_t warp_seed;
 		float clear, refract;
-		int bg_on, unused;
+		int bg_on;
+		float t_out;
 		float bg_matrix[4], bg_pos[2];
 		float unused2[2];
 	};
 	static_assert(sizeof(SurfaceParams) == 144, "constant buffer size");
 	SurfaceParams sp{};
+	sp.t_out = leave.on ? static_cast<float>(leave.line[0] - (s.shard.size > 0.0 ? s.shard.width : 0.0)) : kNoExit;
 	if (use_look || use_warp) {
 		sp.t_now = static_cast<float>(now.t);
 		sp.t_scale = c.packed.scale;
@@ -1413,6 +1548,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		rp.color[3] = s.line_color.a / 255.0f;
 		set_bands(rp, { Band{ static_cast<float>(now.t), -1e30f } });
 		rp.part_row = line_row;
+		rp.t_out = leave.on ? static_cast<float>(leave.line[0]) : kNoExit;
 		rp.grow = 0.0f;
 		rp.displace = 0.0f;
 		rp.keep_shape = 1;
@@ -1497,13 +1633,14 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		}
 		auto shard = [&](LPCWSTR image, LPCWSTR target) { return run_shards(image, target, false); };
 		for (int* stack : { &acc, &reveal }) {
+			if (stack == &reveal && leave.on) continue;	 // 退場では、消えた元の絵を出さない
 			if (warp_pass) pass_through(*stack, run_warp);
 			if (shard_pass) pass_through(*stack, shard);
 		}
 		ready = ok;
 	}
 	const FinalParams last{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, spill >= 0 ? 1 : 0, s.output, ready ? 1 : 0,
-							!next.on ? 0 : s.switch_base == ui::kSwitchErase ? 1 : 2, reveal >= 0 ? 1 : 0 };
+							!next.on || (at_end && s.switch_base == ui::kSwitchErase) ? 0 : s.switch_base == ui::kSwitchErase ? 1 : 2, reveal >= 0 ? 1 : 0 };
 	// 最後に粒を描くときは、その前の絵を作業用の画像に置く
 	const LPCWSTR kFinished = L"resource:af2_finished";
 	if (draw_grains) create(kFinished);
@@ -1534,7 +1671,10 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		lp.spark_time = static_cast<float>(now.sec * s.light.spark_speed);
 		lp.spark_seed = s.light.seed;
 		lp.front_row = front_row;
-		for (size_t k = 0; k < fronts.size(); k++) lp.fronts[k][0] = fronts[k][0].t_start;
+		for (size_t k = 0; k < fronts.size(); k++) {
+			lp.fronts[k][0] = fronts[k][0].t_start;
+			lp.fronts[k][1] = k < front_in ? 0.0f : 1.0f;
+		}
 		const LPCWSTR kLight = L"resource:af2_light", kSpare = L"resource:af2_light_spare";
 		create(kLight);
 		LPCWSTR lres[] = { lp.tint_mode ? kWork[acc] : kNone, kSrc, arrival_res, parts_res };

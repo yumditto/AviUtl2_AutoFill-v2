@@ -57,8 +57,17 @@ struct Settings {
 	bool trail = true;		   // 動きの跡を残す（S15）
 	int loop = ui::kLoopNone;  // ループ（S10）
 	double loop_period = 2.0;
+	// 退場（S16）
+	struct {
+		int kind = ui::kExitNone;
+		double length = 1.0;
+		int ease_mode = ui::kEaseLinear;
+		double ease_power = 3.0;
+	} exit;
 	// かたまりごと（S12）
 	bool parts_on = false;
+	int part_split = ui::kSplitApart;  // 分け方と色の差（0〜1）。S16
+	double part_color = 0.15, part_min = 12.0;
 	double part_delay = 0.0, part_gap = 0.0;
 	int part_order = ui::kPartLeft;
 	uint32_t part_seed = 0;

@@ -35,11 +35,13 @@ struct FmmStats {
 // out：T（届かない所は kNever）
 // part：各ピクセルのかたまりの番号（Source::part を使うとき）
 // motion：時間で変わる速度マップ。speed に、先端が着いた時の値を掛けて進む
+// fence：true なら、part の番号が違う所へは広げない（かたまりどうしが触れているとき。S16）
 FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial = nullptr,
-					   const Image<int32_t>* part = nullptr, const SpeedMotion* motion = nullptr);
+					   const Image<int32_t>* part = nullptr, const SpeedMotion* motion = nullptr, bool fence = false);
 
 // known の値が kNever でない所を「確定」として、その外へ広げる（確定した所の値は変えない。S8）
 // speed が0の所には広げない（範囲を絞るのに使う）
-FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion = nullptr);
+FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion = nullptr,
+							const Image<int32_t>* fence = nullptr);
 
 } // namespace af2

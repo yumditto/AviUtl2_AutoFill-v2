@@ -27,7 +27,7 @@ cbuffer Params : register(b0) {
 	float clear_amt; // 液体の透明度（0〜1。S13）
 	float refract_px; // 屈折でずらす最大（px）
 	int bg_on;		  // 1 = 後ろの絵（フレームバッファ）を使う
-	int unused;
+	float t_out;	  // 退場の先端の t（S16。−1e30 = まだ）。かたまりごとのときは表から読む
 	float bg_xx;	  // この画像の px（中心から）→ 画面の px：(xx xy; yx yy) × 位置 ＋ (x, y)
 	float bg_xy;
 	float bg_yx;

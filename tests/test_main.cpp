@@ -1314,8 +1314,9 @@ TEST(parts_split_and_rank) {
 	box(35, 5, 37, 7);	// 右 4px
 	af2::Image<int32_t> part;
 	std::vector<af2::Part> parts;
+	std::vector<af2::Source> loose;
 	for (int threads : { 1, 4 }) {
-		af2::split_parts(reach, part, parts, threads);
+		af2::split_parts(reach, part, parts, loose, threads);
 		CHECK(parts.size() == 4);
 	}
 	const int a = part.at(3, 3), b = part.at(4, 14), c = part.at(25, 10), d = part.at(35, 5);
@@ -1349,7 +1350,7 @@ TEST(parts_split_and_rank) {
 	init.at(3, 3) = 0.0f;
 	CHECK(af2::parts_without_seed(init, part, 4).size() == 3);
 	// 形が無い画像
-	af2::split_parts(af2::ImageF(8, 8, 0.0f), part, parts);
+	af2::split_parts(af2::ImageF(8, 8, 0.0f), part, parts, loose);
 	CHECK(parts.size() == 1 && part.at(4, 4) == 0);
 }
 
@@ -1698,11 +1699,11 @@ TEST(shards_split_and_settle) {
 		pose.distance = 40.0;
 		pose.width = 30.0;
 		af2::ShardFrame frame;
-		af2::pose_shards(map, { 0.0 }, pose, frame);
+		af2::pose_shards(map, { 0.0 }, {}, pose, frame);
 		CHECK(!frame.settled && frame.moving == 0);
-		af2::pose_shards(map, { 50.0 }, pose, frame);
+		af2::pose_shards(map, { 50.0 }, {}, pose, frame);
 		CHECK(!frame.settled && frame.moving > 0);
-		af2::pose_shards(map, { 130.0 }, pose, frame);
+		af2::pose_shards(map, { 130.0 }, {}, pose, frame);
 		CHECK(frame.settled && frame.moving == 0);
 	}
 	// 細かすぎる大きさは、描ける数に収まるまで広げる
@@ -1715,7 +1716,7 @@ TEST(shards_split_and_settle) {
 	af2::ShardFrame frame;
 	af2::ShardPose pose;
 	pose.width = 10.0;
-	af2::pose_shards(map, { 10.0 }, pose, frame);
+	af2::pose_shards(map, { 10.0 }, {}, pose, frame);
 	float most = 0.0f;
 	for (size_t i = 0; i < frame.tiles.tiles.size(); i += 4) most = std::max(most, af2::half_to_float(frame.tiles.tiles[i + 2]));
 	CHECK(most < 96.0f);
@@ -1743,7 +1744,7 @@ TEST(shards_stay_in_margin) {
 				double out = 0.0;
 				for (double now : { 5.1, 7.0, 9.0, 12.0, 20.0 }) {
 					af2::ShardFrame frame;
-					af2::pose_shards(map, { now }, pose, frame);
+					af2::pose_shards(map, { now }, {}, pose, frame);
 					std::vector<std::array<double, 6>> m(map.shards.size() + 1);	// cos, sin, 倍率, ずれ, 動いているか
 					for (int k = 0; k < frame.moving; k++) {
 						const uint16_t* q = &frame.move[static_cast<size_t>(k) * 4];

@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "core/char_order.h"
 #include "core/ease.h"
 #include "core/hash.h"
 #include "core/loop_time.h"
@@ -191,33 +192,73 @@ const ProgressTimeline* progress_timeline(FILTER_PROC_VIDEO* v, EffectData* d, c
 	return &pc.timeline;
 }
 
-// 進め方「時間」の表（S12）。かかる時間とイージングが同じなら作り直さない
-const ProgressTimeline& ease_timeline(EffectData* d, const Settings& s) {
-	auto& c = d->ease;
-	if (c.mode != s.ease_mode || c.power != s.ease_power || c.duration != s.ease_duration) {
-		c.mode = s.ease_mode;
-		c.power = s.ease_power;
-		c.duration = s.ease_duration;
-		c.timeline.build(ease_progress(static_cast<Ease>(s.ease_mode), s.ease_power), kEaseSamples / s.ease_duration);
+// イージングの表。設定が同じなら作り直さない
+const ProgressTimeline& cached_ease(EaseCache& c, int mode, double power, double duration) {
+	if (c.mode != mode || c.power != power || c.duration != duration) {
+		c.mode = mode;
+		c.power = power;
+		c.duration = duration;
+		c.timeline.build(ease_progress(static_cast<Ease>(mode), power), kEaseSamples / duration);
 	}
 	return c.timeline;
 }
 
+// 進め方「時間」の表（S12）
+const ProgressTimeline& ease_timeline(EffectData* d, const Settings& s) { return cached_ease(d->ease, s.ease_mode, s.ease_power, s.ease_duration); }
+
+// 巻き戻す退場（S16）。どの物の時計も、戻り始める時刻から先は「最後の状態」から0秒まで戻す
+struct Rewind {
+	bool on = false;
+	double hold = 0.0;	// 戻り始める秒
+	double keep = 1.0;	// 残っている割合（1 → 0）
+	double after = 0.0; // 最後の塗りが、最初の塗りより遅れる秒
+	double wait = 0.0;	// オブジェクト毎の遅延の最大
+};
+Rewind make_rewind(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, double sec, double clip) {
+	Rewind r;
+	if (s.exit.kind != ui::kExitRewind || !(clip > 0.0)) return r;
+	const double length = std::min(s.exit.length, clip);
+	r.hold = clip - length;
+	if (sec <= r.hold) return r;
+	r.on = true;
+	r.keep = 1.0 - std::clamp(exit_timeline(d, s).progress_at((sec - r.hold) / length) / 100.0, 0.0, 1.0);
+	if (sec >= clip) r.keep = 0.0;
+	for (int k = 0; k < s.fill_count; k++) {
+		const auto& f = s.fills[k];
+		if (f.on) r.after = std::max(r.after, (std::max(f.start, f.end) / 100.0 + f.repeat - 1) * f.duration);
+	}
+	r.wait = char_rank_last(v->object->num, static_cast<CharOrder>(s.char_order)) * s.char_delay;
+	return r;
+}
+
 } // namespace
+
+const ProgressTimeline& exit_timeline(EffectData* d, const Settings& s) { return cached_ease(d->exit_ease, s.exit.ease_mode, s.exit.ease_power, 1.0); }
 
 FrameClock make_clock(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const SpeedTable& table) {
 	FrameClock c;
 	const auto* obj = v->object;
 	// 逆再生（S9）：オブジェクトの最後から読む（最後のフレームの絵が最初に出て、塗られた逆の順に消える）
 	const double frame = s.reverse ? std::max(obj->frame_total - 1, 0) - obj->frame : obj->frame;
+	c.frame_sec = frame / fps_of(v);
+	c.clip_sec = std::max(obj->frame_total - 1, 0) / fps_of(v);
+	const Rewind back = make_rewind(v, d, s, c.frame_sec, c.clip_sec);
 	// ループ（S10）：遅延を引いたあとの秒を、周期で繰り返す（往復は行って戻る）。始まる前（負）はそのまま
 	auto looped = [&s](double sec) { return loop_time(sec, s.loop, s.loop_period); };
+	// 巻き戻している間の秒。done：全部塗り終わる秒（止まっている時間は戻さない）
+	auto rewound = [=, &s](double delay, double done, double spread) {
+		if (s.loop != ui::kLoopNone) {	// ループは、戻り始めた時の位置から0へ
+			const double sec = looped(back.hold - delay);
+			return sec > 0.0 ? sec * back.keep : sec;
+		}
+		return std::min(back.hold, done + back.after + back.wait + spread) * back.keep - delay;
+	};
 	const bool remapped = s.reverse || s.loop != ui::kLoopNone;	 // オブジェクトのフレームと読む時刻が違う
 	if (s.drive == ui::kDriveSpeed) {
 		const double fps = std::max(table.fps(), 1e-6);
-		c.now = [=, &table](double delay, double) {
+		c.now = [=, &table](double delay, double full, double spread) {
 			Now n;
-			n.sec = looped(frame / fps - delay);
+			n.sec = back.on ? rewound(delay, table.sec_at_t(full), spread) : looped(frame / fps - delay);
 			n.t = table.t_at_frame(n.sec * fps);
 			return n;
 		};
@@ -231,13 +272,13 @@ FrameClock make_clock(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, co
 		// 「その秒の進行度」から作る（イージングが、塗り2〜5やオブジェクト毎の遅延にもそのまま遅れて付く）
 		// 今の時刻：個別オブジェクトのパーツなどで時間がずれていると、オブジェクトのフレームの値と「今の進行度」が合わない。
 		// そのときは表の中で今の進行度と同じ値になる、いちばん近い時刻を今とする（パーツごとに毎フレーム同じ答えになる）
-		double base = frame / fps_of(v), matched = 0.0;
-		const bool own = s.drive == ui::kDriveProgress && !remapped;
+		double base = c.frame_sec, matched = 0.0;
+		const bool own = s.drive == ui::kDriveProgress && !remapped && !back.on;
 		if (own && tl->sec_matching(s.progress, base, matched)) base = matched;
 		const double progress = s.progress;
-		c.now = [=](double delay, double full) {
+		c.now = [=](double delay, double full, double spread) {
 			Now n;
-			n.sec = looped(base - delay);
+			n.sec = back.on ? rewound(delay, tl->sec_reaching(full, full), spread) : looped(base - delay);
 			// 遅延がなければ、今の t は「今の進行度」そのもの（表の誤差を入れない）
 			if (own && delay <= 0.0) n.t = progress >= 100.0 ? ProgressTimeline::kFull : std::clamp(progress, 0.0, 100.0) / 100.0 * full;
 			else n.t = tl->t_at(n.sec, full);
@@ -252,7 +293,7 @@ FrameClock make_clock(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, co
 	// 遅延：遅延の分だけ前のフレームで進行度を読む。読めなければ今の t から遅延の分を引く
 	const double rate = s.speed > 1e-6 ? s.speed : 1.0;
 	const double fps = fps_of(v);
-	c.now = [=, &s](double delay, double full) {
+	c.now = [=, &s](double delay, double full, double) {
 		double progress = s.progress, shift = 0.0;
 		if (delay > 0.0 || remapped) {
 			double p = 0.0;
@@ -262,8 +303,9 @@ FrameClock make_clock(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, co
 		}
 		Now n;
 		n.t = std::clamp(progress, 0.0, 100.0) / 100.0 * full - shift;
+		if (back.on) n.t *= n.t > 0.0 ? back.keep : 1.0;
 		n.sec = n.t / rate;
-		if (progress >= 100.0 && shift == 0.0) n.t = ProgressTimeline::kFull;  // 100%では届く所を全部埋める（先端のぼかしも残さない）
+		if (progress >= 100.0 && shift == 0.0 && !back.on) n.t = ProgressTimeline::kFull;  // 100%では届く所を全部埋める（先端のぼかしも残さない）
 		return n;
 	};
 	c.t_at = [rate](double sec, double) { return sec * rate; };

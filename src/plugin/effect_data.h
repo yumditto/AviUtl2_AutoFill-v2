@@ -70,7 +70,7 @@ struct ProgressCache {
 	bool from_track = false;  // false なら読めなかった（前の動きに戻す）
 };
 
-// 進め方「時間」の表（S12）
+// 進め方「時間」（S12）と退場（S16）のイージングの表
 struct EaseCache {
 	int mode = -1;
 	double power = 0.0, duration = 0.0;
@@ -94,7 +94,7 @@ struct EffectData {
 	size_t cache_bytes = 0;  // このエフェクトのキャッシュの合計
 	SpeedCache speed;
 	ProgressCache progress;
-	EaseCache ease;
+	EaseCache ease, exit_ease;	// 進め方「時間」と、退場（S16）
 	std::map<const void*, TrackSeries> tracks;	// 設定項目ごと
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）

@@ -30,7 +30,7 @@ cbuffer Params : register(b0) {
 	uint spark_seed;
 	int front_row;	  // かたまりごとの表の、先端の行（front_count 行）
 	int2 unused;
-	float4 fronts[50]; // x = 先端の t（−1e30 = まだ無い）
+	float4 fronts[50]; // x = 先端の t（−1e30 = まだ無い）、y = 1 なら退場の先端（光るのは先端の前。S16）
 };
 
 #include "tip.hlsli"
@@ -74,6 +74,7 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 		for (int k = 0; k < front_count; k++) {
 			// 先端から後ろへの距離（px）。前は光の元が無い
 			float d = (front_at(k, id) - t) * a.b + shift;
+			if (fronts[k].y > 0.5) d = -d;
 			float on = saturate(d + 0.5);
 			float x = max(d, 0.0) / max(core_px, 0.5);
 			line_e = max(line_e, on * exp(-x * x));

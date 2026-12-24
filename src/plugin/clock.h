@@ -22,11 +22,16 @@ struct Now {
 	double t = 0.0, sec = 0.0;
 };
 struct FrameClock {
-	std::function<Now(double delay, double full)> now;			  // delay 秒だけ遅れて始まる物の、今
+	// delay 秒だけ遅れて始まる物の、今。spread：同じ画像の中の遅れの最大（かたまりごとの遅延。巻き戻しを始める時刻に使う）
+	std::function<Now(double delay, double full, double spread)> now;
 	std::function<double(double sec, double full)> t_at;		  // その秒の t（今より前）
 	std::function<double(double t, double full)> sec_at;		  // t に届いた秒
 	bool per_full = false;	// t と秒の対応が full で変わる（進行度の表・時間）
+	double frame_sec = 0.0, clip_sec = 0.0;	 // 今のフレームと最後のフレームの秒（オブジェクトの先頭から。逆再生なら逆から）。S16
 };
+
+// 退場のイージングの表（S16）。0〜1 を進行度に直す
+const ProgressTimeline& exit_timeline(EffectData* d, const Settings& s);
 
 FrameClock make_clock(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const SpeedTable& table);
 
