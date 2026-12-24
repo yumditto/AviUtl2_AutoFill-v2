@@ -42,8 +42,8 @@ struct FrontRange {
 		}
 	}
 	// 先端の前 before px から後ろ after px まで見た目が変わるとき、最初に変わる t と、全部落ち着く t。
-	// reach：塗りの先端が届く所まで（その先はまだ見えていないので、数えない）
-	void span(double before, double after, double reach, double& first, double& last) const {
+	// reach：塗りの先端が届く所まで（その先はまだ見えていないので、数えない）。ahead：塗りの拡大で、それより先へ進む px
+	void span(double before, double after, double reach, double ahead, double& first, double& last) const {
 		double all = 0.0, slow = 0.0;
 		for (int k = 0; k < kSteps; k++) all += mass[k];
 		first = 1e30;
@@ -52,9 +52,10 @@ struct FrontRange {
 			slow += mass[k];
 			if (lo[k] >= 1e30f) continue;
 			const double wide = slow >= all * 0.02 ? std::exp2(0.5 * k) : 1.0;	// 1 ÷ F
-			if (lo[k] > reach + after * wide) continue;
+			const double seen = reach + (after + ahead) * wide;
+			if (lo[k] > seen) continue;
 			first = std::min(first, lo[k] - before * wide);
-			last = std::max(last, std::min<double>(hi[k], reach + after * wide) + after * wide);
+			last = std::max(last, std::min<double>(hi[k], seen) + after * wide);
 		}
 		if (first > last) first = -before, last = after;  // 見えている物が無い
 	}

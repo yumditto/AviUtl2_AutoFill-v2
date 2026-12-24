@@ -1953,15 +1953,17 @@ TEST(front_range_span) {
 	af2::FrontRange r;
 	for (int i = 0; i < 1000; i++) r.add(static_cast<float>(i), 1.0f, 1.0f);
 	double a = 0.0, b = 0.0;
-	r.span(10.0, 20.0, 1e30, a, b);
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
 	CHECK(a == -10.0 && b == 1019.0);
-	r.span(10.0, 20.0, 300.0, a, b);  // 塗りが途中までのとき
+	r.span(10.0, 20.0, 300.0, 0.0, a, b);  // 塗りが途中までのとき
 	CHECK(a == -10.0 && b == 340.0);
+	r.span(10.0, 20.0, 300.0, 50.0, a, b);
+	CHECK(a == -10.0 && b == 390.0);
 	r.add(0.0f, 0.01f, 0.5f);	// 縁の薄いピクセル
-	r.span(10.0, 20.0, 1e30, a, b);
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
 	CHECK(a == -10.0 && b == 1019.0);
 	for (int i = 0; i < 1000; i++) r.add(static_cast<float>(1000 + i), 0.25f, 1.0f);
-	r.span(10.0, 20.0, 1e30, a, b);
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
 	CHECK(a == -10.0 && std::abs(b - (1999.0 + 80.0)) < 1e-6);
 	// 段の下限は、必ず F 以下で、√2 倍までのずれ
 	for (float f = 1.0f; f > 0.006f; f *= 0.97f) {
@@ -1969,7 +1971,7 @@ TEST(front_range_span) {
 		CHECK(low <= f * 1.000001 && low * 1.415 >= f);
 	}
 	af2::FrontRange none;
-	none.span(3.0, 4.0, 1e30, a, b);
+	none.span(3.0, 4.0, 1e30, 0.0, a, b);
 	CHECK(a == -3.0 && b == 4.0);
 }
 

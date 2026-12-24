@@ -1,16 +1,18 @@
 // かけら（S15）：落ち着いたかけらはそのまま、動いているかけらは回しながら・ずらしながら描く
 // t0 = 絵（乗算済み。縁のアルファも掛けた後）、t1 = 番号（R・G）、t2 = かけらの表、t3 = 動いているかけら、t4・t5 = タイル
-// 表の中身は src/core/shards.h
+// t6 = 形（warped のときだけ。G・B = 近い形へのずれ）。表の中身は src/core/shards.h
 Texture2D<float4> image : register(t0);
 Texture2D<float4> extra : register(t1);
 Texture2D<float4> cells : register(t2);
 Texture2D<float4> moving : register(t3);
 Texture2D<float4> tiles : register(t4);
 Texture2D<float4> tile_list : register(t5);
+Texture2D<float4> geom : register(t6);
 
 cbuffer Params : register(b0) {
 	int glow;	// 1 = 光の絵（足し合わせる）
-	int3 unused;
+	int warped; // 1 = ゆがみで、絵が形の外へずれている
+	int2 unused;
 };
 
 #include "tiles.hlsli"
@@ -47,7 +49,15 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	int2 p = int2(pos.xy);
 	// かけらの外（形の外にはみ出した塗りなど）と、落ち着いたかけらはそのまま
 	float4 o = image.Load(int3(p, 0));
-	if (id_at(p) > 0) o *= part_at(float2(p), 0);
+	if (id_at(p) > 0) {
+		o *= part_at(float2(p), 0);
+	} else if (warped != 0) {
+		// 形の外へずれた分は、いちばん近いかけらが落ち着いてから見せる
+		uint uw, uh;
+		image.GetDimensions(uw, uh);
+		int near_id = id_at(clamp(p + int2(round(geom.Load(int3(p, 0)).gb)), int2(0, 0), int2(int(uw) - 1, int(uh) - 1)));
+		if (cells.Load(int3(table_at(near_id * 2), 0)).r <= 1.5) o = float4(0, 0, 0, 0);
+	}
 	int2 range = tile_range(p);
 	for (int k = 0; k < range.y; k++) {
 		float4 m = moving.Load(int3(table_at(tile_item(range.x + k)), 0));

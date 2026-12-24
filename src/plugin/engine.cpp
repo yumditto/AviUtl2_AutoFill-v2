@@ -908,8 +908,12 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		leave.lead = edge + std::max({ s.line_width, s.gloss.amount > 0.0 ? s.gloss.round : 0.0,
 									   s.water.amount > 0.0 ? s.water.pool * 2.5 : 0.0 });
 		leave.soft = edge + s.tip.width + shard;
-		for (int k = 0; k < s.fill_count; k++)
-			if (s.fills[k].on && !s.fills[k].keep_shape) leave.soft = std::max(leave.soft, edge + s.tip.width + shard + s.fills[k].grow);
+		double grown = 0.0;	 // 塗りの拡大で、先端より先に塗られる分
+		for (int k = 0; k < s.fill_count; k++) {
+			if (!s.fills[k].on) continue;
+			grown = std::max(grown, s.fills[k].grow);
+			if (!s.fills[k].keep_shape) leave.soft = std::max(leave.soft, edge + s.tip.width + shard + s.fills[k].grow);
+		}
 		const ProgressTimeline& ease = exit_timeline(d, s);
 		// 先端は、見えている所だけを通る（始点の遅延で T が大きい所から始まるときや、最後まで塗り終わらないときに、
 		// 何も変わらない時間や、急に消える所ができないように）
@@ -921,7 +925,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 				reach = std::max(clock.t_at(n.now.sec + begin, n.full), clock.t_at(n.now.sec + end, n.full));
 			}
 			double from = 0.0, full = 0.0;
-			n.visible.front.span(leave.lead, leave.soft, reach, from, full);
+			n.visible.front.span(leave.lead, leave.soft, reach, grown, from, full);
 			leave.from.push_back(from);
 			leave.full.push_back(std::max(full, from + 1e-3));
 		}
@@ -1632,9 +1636,10 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 							upload(kShardTiles, shards.tiles.tiles.data(), shards.tiles.width, shards.tiles.height) &&
 							upload(kShardList, shards.tiles.list.data(), kTableWidth, shards.tiles.list_rows);
 	auto run_shards = [&](LPCWSTR image, LPCWSTR target, bool glow) {
-		int params[4] = { glow ? 1 : 0, 0, 0, 0 };
-		LPCWSTR res[] = { image, kExtra, kCells, kMoving, kShardTiles, kShardList };
-		return run(g_shard_ps, static_cast<int>(sizeof(g_shard_ps)), target, res, 6, params, static_cast<int>(sizeof(params)), L"かけら");
+		const bool warped = use_warp && has_geom;
+		int params[4] = { glow ? 1 : 0, warped ? 1 : 0, 0, 0 };
+		LPCWSTR res[] = { image, kExtra, kCells, kMoving, kShardTiles, kShardList, warped ? geom_res : kNone };
+		return run(g_shard_ps, static_cast<int>(sizeof(g_shard_ps)), target, res, 7, params, static_cast<int>(sizeof(params)), L"かけら");
 	};
 	auto run_warp = [&](LPCWSTR image, LPCWSTR target) {
 		LPCWSTR res[] = { image, arrival_res, geom_res, parts_res };
