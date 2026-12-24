@@ -26,8 +26,10 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	if (arrival_never(a)) return image.Load(int3(p, 0));
 	float t = arrival_t(a) + extra;
 	float d = max(now_t(part_of(a)) - t, 0.0);
-	d = min(d, max(exit_distance(part_of(a), t, 1.0, 0.0), 0.0));	// 退場の先端の前も、波打たせる（S16）
 	float k = 1.0 - saturate(d / max(warp_width, 1.0));
+	// 退場の先端の前も、波打たせる（S16）
+	float run = exit_run(part_of(a)), ahead = max(exit_distance(part_of(a), t, 1.0, 0.0), 0.0);
+	k = max(k, (1.0 - saturate(ahead / max(min(warp_width, run), 1.0))) * saturate(run * 4.0 / max(warp_width, 1.0)));
 	float amp = warp_amp * k * k;
 	if (amp <= 0.0) return image.Load(int3(p, 0));
 	float2 x = (pos.xy - float2(float(uw), float(uh)) * 0.5) / max(warp_size, 1.0);

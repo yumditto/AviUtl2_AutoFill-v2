@@ -30,7 +30,7 @@ cbuffer Params : register(b0) {
 	uint spark_seed;
 	int front_row;	  // かたまりごとの表の、先端の行（front_count 行）
 	int2 unused;
-	float4 fronts[50]; // x = 先端の t（−1e30 = まだ無い）、y = 1 なら退場の先端（光るのは先端の前。S16）
+	float4 fronts[50]; // x = 先端の t（−1e30 = まだ無い）、y = 1 なら退場の先端（光るのは先端の前。S16）、z = その先端の始まりの t
 };
 
 #include "tip.hlsli"
@@ -38,6 +38,11 @@ cbuffer Params : register(b0) {
 float front_at(int k, int id) {
 	float t = fronts[k].x;
 	if (part_on != 0) t = part_value(parts.Load(int3(id, front_row + k, 0)).rg, t_scale);
+	return t;
+}
+float begin_at(int k, int id) {
+	float t = fronts[k].z;
+	if (part_on != 0) t = part_value(parts.Load(int3(id, front_row + k, 0)).ba, t_scale);
 	return t;
 }
 
@@ -71,14 +76,30 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	if (shape > 0.0 && !arrival_never(a)) {
 		int id = part_of(a);
 		float t = arrival_t(a), shift = tip_shift(pos.xy);
-		for (int k = 0; k < front_count; k++) {
+		// 退場（S16）で塗りが消えた所では、出るときの先端も光らない。stay：まだ残っている塗りがある割合
+		float stay = 0.0, exits = 0.0;
+		int k;
+		for (k = 0; k < front_count; k++) {
+			if (fronts[k].y > 0.5) {
+				stay = max(stay, saturate(0.5 - (front_at(k, id) - t) * a.b - shift));
+				exits = 1.0;
+			}
+		}
+		if (exits < 0.5) stay = 1.0;
+		for (k = 0; k < front_count; k++) {
 			// 先端から後ろへの距離（px）。前は光の元が無い
 			float d = (front_at(k, id) - t) * a.b + shift;
-			if (fronts[k].y > 0.5) d = -d;
-			float on = saturate(d + 0.5);
-			float x = max(d, 0.0) / max(core_px, 0.5);
+			float on = saturate(d + 0.5) * stay;
+			float grown = 1e6;
+			if (fronts[k].y > 0.5) {
+				// 芯と尾は、先端が進んだ分だけ伸ばす（消え始めに、急に光らないように）
+				grown = max((front_at(k, id) - begin_at(k, id)) * a.b, 0.0);
+				d = -d;
+				on = saturate(d + 0.5);
+			}
+			float x = max(d, 0.0) / max(min(core_px, grown), 0.5);
 			line_e = max(line_e, on * exp(-x * x));
-			float u = saturate(1.0 - max(d, 0.0) / max(tail_px, 1.0));
+			float u = saturate(1.0 - max(d, 0.0) / max(min(tail_px, grown), 1.0));
 			tail_e = max(tail_e, on * u * u * u);
 		}
 	}

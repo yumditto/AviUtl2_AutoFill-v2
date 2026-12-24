@@ -34,5 +34,6 @@ cbuffer Params : register(b0) {
 	float bg_yy;
 	float bg_x;
 	float bg_y;
-	float2 unused2;
+	float t_run;	  // 退場の先端が進んだ量（t。S16）。かたまりごとのときは表から読む
+	float unused2;
 };

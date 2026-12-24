@@ -32,7 +32,7 @@ void extend_outside(const ImageF& alpha, const ImageF& t, ImageF& out, const Ima
 ImageF line_walls(const ImageF& alpha, const ImageF& luma, bool dark, double threshold);
 // 線のピクセルの T を、いちばん近い線でない形のピクセルの T + 距離にする（線は、両側の塗りと一緒に半分ずつ埋まる）
 // part：かたまりの番号（S12）。あれば、近くの塗られた側は同じかたまりからだけ取る
-void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<int32_t>* part = nullptr);
+void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<int32_t>* part = nullptr, ImageF* speed = nullptr);
 
 // 薄い縁と、離れた薄い点を、近い形（A ≧ 0.5）と一緒に塗る（S12）
 //   縁：形から2px以内の薄いピクセル（0 < A < 0.5）は、近い形のピクセルの T + 距離と F にする。

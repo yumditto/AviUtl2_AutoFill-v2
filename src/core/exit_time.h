@@ -35,15 +35,15 @@ inline ExitPlan plan_exit(double clip, double length, double spread, double tail
 
 constexpr float kNoExit = -1e30f;  // まだ消え始めていない先端の t
 
-// 進み具合 u の先端の t。T = −lead から始めて full で終わる（先端の前が光る・ぼける分が、急に出ないように）。
+// 進み具合 u の先端の t。from から始めて full で終わる（from は、見えている T の最小から、先端の前が光る・ぼける分を引いた値）。
 // 始まる前は kNoExit、通り終わったら ProgressTimeline::kFull。ease：0〜1 を進行度に直す表
-inline double exit_front(const ProgressTimeline& ease, double u, double lead, double full) {
+inline double exit_front(const ProgressTimeline& ease, double u, double from, double full) {
 	if (!(u > 0.0)) return kNoExit;
 	if (u >= 1.0) return ProgressTimeline::kFull;
-	const double t = ease.t_at(u, full + lead);
-	return t >= ProgressTimeline::kFull ? t : t - lead;
+	const double t = ease.t_at(u, full - from);
+	return t >= ProgressTimeline::kFull ? t : t + from;
 }
 // 先端が t に届く進み具合（exit_front の逆）
-inline double exit_reaching(const ProgressTimeline& ease, double t, double lead, double full) { return ease.sec_reaching(t + lead, full + lead); }
+inline double exit_reaching(const ProgressTimeline& ease, double t, double from, double full) { return ease.sec_reaching(t - from, full - from); }
 
 } // namespace af2

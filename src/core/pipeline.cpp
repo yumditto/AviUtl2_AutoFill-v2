@@ -545,16 +545,18 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	}
 	const Image<int32_t>* part = !split ? nullptr : r != 1.0 ? &part_full : &f.part;
 
+	ImageF speed_wall;	// 線画の線の F を直した物
 	if (!f.wall.empty()) {
 		t0 = Clock::now();
-		fill_walls(in.alpha, f.wall, t, part);
+		speed_wall = r != 1.0 ? speed_full : speed_calc;
+		fill_walls(in.alpha, f.wall, t, part, &speed_wall);
 		tm.add("線を埋める", ms_since(t0));
 	}
 
 	// 薄い縁と、離れた薄い点（S12）
 	t0 = Clock::now();
 	ImageF speed_settled;
-	const ImageF& speed_out = r != 1.0 ? speed_full : speed_calc;
+	const ImageF& speed_out = !speed_wall.empty() ? speed_wall : r != 1.0 ? speed_full : speed_calc;
 	std::vector<std::pair<size_t, int32_t>> moved_part;
 	settle_faint(in.alpha, speed_out, t, speed_settled, in.split_parts || in.bridge_auto, in.split_parts ? 0.0 : in.bridge_max_distance, part, threads,
 				 &moved_part);

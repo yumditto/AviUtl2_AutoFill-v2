@@ -200,6 +200,7 @@ void build_part_table(const std::vector<PartClock>& clocks, const std::vector<st
 		put_part_value(&out[(n + p) * 4 + 2], c.t_max, t_scale);
 		put_part_value(&out[(2 * n + p) * 4], c.sec_k, 1.0);
 		put_part_value(&out[(2 * n + p) * 4 + 2], c.t_out, t_scale);
+		put_part_value(&out[(3 * n + p) * 4], c.t_run, t_scale);
 	}
 	for (size_t r = 0; r < rows.size(); r++) {
 		for (size_t p = 0; p < n; p++) {
