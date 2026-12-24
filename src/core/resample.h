@@ -10,6 +10,9 @@ ImageF resize_image(const ImageF& src, int width, int height, int threads = 1);
 // T の拡大縮小。届かない所（kNever）は混ぜず、まわりが全部届かなければ kNever。値に factor を掛ける
 ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads = 1);
 
+// from を to の大きさに直したときに消えた小さい点（1〜2px）を戻す（消えたままだと、そこは最後まで塗られない）
+void keep_specks(const ImageF& from, ImageF& to, int threads = 1);
+
 // 計算解像度の大きさ（1以上）
 inline int scaled_size(int n, double scale) {
 	const double v = n * scale;

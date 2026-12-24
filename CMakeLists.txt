@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
-project(Tsutau LANGUAGES CXX)
+project(InkSprout LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # 公開名：ファイル名に使う英字と、画面とログに出す名前
-set(AF2_PRODUCT "Tsutau")
-set(AF2_PRODUCT_TITLE "ツタウ")
+set(AF2_PRODUCT "InkSprout")
+set(AF2_PRODUCT_TITLE "InkSprout")
 # 版は aviutl2.toml の version に書く（ほかの場所には書かない）
 file(STRINGS aviutl2.toml AF2_TOML_VERSION REGEX "^version = \"")
 string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" AF2_TOML_VERSION "${AF2_TOML_VERSION}")

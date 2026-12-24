@@ -37,9 +37,9 @@ constexpr size_t kMaxGrainSites = 40000;
 constexpr int kMaxLiveGrains = 6000;
 
 // 形の中に、量と大きさで決まる間隔で並べる。かたまりの番号、T の順に並べて返す
-// alpha：アルファ（0〜255）。t_of(i)：ピクセル i の T（届かない所は kNever）、part_of(i)：かたまりの番号
+// alpha：アルファ（0〜255）。solid 以上の所から出る。t_of(i)：ピクセル i の T（届かない所は kNever）、part_of(i)：かたまりの番号
 void grain_sites(const uint8_t* alpha, int width, int height, const std::function<float(size_t)>& t_of, const std::function<int(size_t)>& part_of,
-				 const GrainParams& p, std::vector<GrainSite>& out);
+				 const GrainParams& p, std::vector<GrainSite>& out, int solid = 128);
 
 struct GrainLive {
 	int site = 0;

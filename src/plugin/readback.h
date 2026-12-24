@@ -25,7 +25,8 @@ struct InputState {
 };
 
 // 描画対象の画像が、state を作ったときと同じか。同じなら読み戻さなくてよい。
-// 大きい画像だけで使う。GPU で画像を小さい要約にして、それだけを読む。使えないとき・違うときは false（要約は state に入れておく）
-bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputState& state);
+// 大きい画像だけで使う。GPU で画像を小さい要約にして、それだけを読む。使えないとき・違うときは false。
+// 新しい要約を state に入れたら fresh = true（中身の値も入れ終わってから、state.valid を true にすること）
+bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputState& state, bool& fresh);
 
 } // namespace af2::readback

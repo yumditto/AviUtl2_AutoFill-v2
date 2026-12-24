@@ -67,6 +67,12 @@ CellId cell_of(double x, double y, const ShardParams& p) {
 	return best;
 }
 
+// 細かすぎるかけらは、描く数の上限（タイルごとの数・表の大きさ）を超えて抜けてしまうので、下限をつける。area：割る形の面積
+double fit_size(const ShardParams& p, double area) {
+	const double unit = p.shape == ShardShape::Triangle ? 0.433 : p.shape == ShardShape::Hex ? 0.866 : 1.0;	 // 大きさ1のかけらの面積
+	return std::max({ p.size, std::sqrt(25.0 / unit), std::sqrt(area / (kMaxShards * unit)) });
+}
+
 } // namespace
 
 void split_shards(const ImageF& alpha, const Image<int32_t>* part, const ShardParams& p, ImageF& t, ImageF& speed, ShardMap& out, int threads) {
@@ -77,12 +83,10 @@ void split_shards(const ImageF& alpha, const Image<int32_t>* part, const ShardPa
 	out.height = h;
 	out.id.assign(n * 4, 0);
 	auto target = [&](size_t i) { return alpha.pixels[i] > kMinCover && t.pixels[i] != kNever; };
-	// 細かすぎるかけらは、描く数の上限（タイルごとの数・表の大きさ）を超えて抜けてしまうので、下限をつける
 	size_t area = 0;
 	for (size_t i = 0; i < n; i++) area += target(i) ? 1 : 0;
-	const double unit = p.shape == ShardShape::Triangle ? 0.433 : p.shape == ShardShape::Hex ? 0.866 : 1.0;	 // 大きさ1のかけらの面積
 	ShardParams fit = p;
-	fit.size = std::max({ p.size, std::sqrt(25.0 / unit), std::sqrt(static_cast<double>(area) / (kMaxShards * unit)) });
+	fit.size = fit_size(p, static_cast<double>(area));
 	std::vector<CellId> cell(n);
 	parallel_for(h, threads, [&](int y0, int y1) {
 		for (int y = y0; y < y1; y++) {
@@ -150,6 +154,13 @@ void split_shards(const ImageF& alpha, const Image<int32_t>* part, const ShardPa
 			put_split(&out.id[i * 4], number[i] + 1, kTableWidth);
 		}
 	});
+}
+
+double shard_reach(const ShardParams& p, const ShardPose& pose, int w, int h) {
+	if (!(p.size > 0.0)) return 0.0;
+	// 回る・大きくなる（最大1.42倍）分。割れ目のかけらは大きさの2倍近くまで広がる
+	const double size = fit_size(p, static_cast<double>(w) * h);
+	return pose.fly ? size * 1.5 + pose.distance : size;
 }
 
 void pose_shards(const ShardMap& map, const std::vector<double>& now, const ShardPose& pose, ShardFrame& out) {

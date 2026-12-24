@@ -25,7 +25,8 @@ namespace af2 {
 enum class SourceKind { Points = 0, Noise = 1, Layer = 2, Edge = 3, Brightness = 4 };
 
 struct ArrivalInput {
-	ImageF alpha;  // 0〜1
+	ImageF alpha;  // 0〜1。全体が 0.5 より薄い画像は、いちばん濃い所が1になるように割って渡す（形の見分けに 0.5 を使うので）
+	double alpha_peak = 1.0;  // 割った数。速さは元のアルファ（alpha × alpha_peak）で決める
 	ImageF luma;   // 輝度×アルファ（流れのマップを使うときだけ）
 	double border = 0.0;		// 境界の強さ 0〜1
 	double border_expand = 0.0; // px

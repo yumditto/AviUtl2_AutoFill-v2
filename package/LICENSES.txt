@@ -1,4 +1,4 @@
-ツタウ（Tsutau）
+InkSprout
 https://github.com/yumditto/AviUtl2_AutoFill-v2
 
 MIT License

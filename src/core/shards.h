@@ -46,6 +46,9 @@ struct ShardPose {
 	bool fly = false;		// false = その場で開く
 	double width = 100.0;	// 落ち着くまでの t
 };
+// かけらが、いちばん遠くで画像の外へ出る量（px）。w×h：画像の大きさ
+double shard_reach(const ShardParams& p, const ShardPose& pose, int w, int h);
+
 // 今のかけらの様子。GPU に送る表を作る
 //   cells：かけら1つに2つ（幅 1024）。1つ目：R = 状態（0 = まだ、0〜1 = 動いている間の濃さ、2 = 落ち着いた）、G・B = 向き（cos・sin）、A = 倍率
 //          2つ目：R・G = 中心の X、B・A = 中心の Y（64 で割った数と余り）

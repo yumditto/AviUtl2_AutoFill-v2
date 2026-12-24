@@ -36,14 +36,14 @@ double grain_reach(const GrainParams& p) {
 }
 
 void grain_sites(const uint8_t* alpha, int w, int h, const std::function<float(size_t)>& t_of, const std::function<int(size_t)>& part_of, const GrainParams& p,
-				 std::vector<GrainSite>& out) {
+				 std::vector<GrainSite>& out, int solid_from) {
 	out.clear();
 	if (!(p.amount > 0.0) || w <= 0 || h <= 0) return;
 	const double area = static_cast<double>(w) * h;
 	double gap = std::max(p.size, 1.0) * 1.3 / std::sqrt(p.amount);
 	gap = std::max({ gap, 1.0, std::sqrt(area / static_cast<double>(kMaxGrainSites)) });
 	auto index = [w](int x, int y) { return static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x); };
-	auto solid = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && alpha[index(x, y)] >= 128; };
+	auto solid = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && alpha[index(x, y)] >= solid_from; };
 	const int nx = static_cast<int>(std::ceil(w / gap)), ny = static_cast<int>(std::ceil(h / gap));
 	for (int j = 0; j < ny; j++) {
 		for (int i = 0; i < nx; i++) {

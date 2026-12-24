@@ -1,4 +1,4 @@
-# ツタウ 説明書
+# InkSprout 説明書
 
 ![塗りが文字に沿って伸びていく](images/hero.gif)
 
@@ -22,14 +22,14 @@
 
 **必要な物**：AviUtl2 v2.1.22 以降
 
-1. [配布ページ](https://github.com/yumditto/AviUtl2_AutoFill-v2/releases)から `Tsutau-v….au2pkg.zip` をダウンロードします（解凍しません）
+1. [配布ページ](https://github.com/yumditto/AviUtl2_AutoFill-v2/releases)から `InkSprout-v….au2pkg.zip` をダウンロードします（解凍しません）
 2. AviUtl2 のプレビューにドラッグして入れ、AviUtl2 を起動し直します
 
-消すときは、AviUtl2 を閉じて、AviUtl2 のデータフォルダーの中の `Plugin\Tsutau` フォルダーを消します。
+消すときは、AviUtl2 を閉じて、AviUtl2 のデータフォルダーの中の `Plugin\InkSprout` フォルダーを消します。
 
 ## まず使ってみる
 
-1. テキストや画像のオブジェクトを置き、「フィルタ効果の追加」から「ツタウ」を選びます
+1. テキストや画像のオブジェクトを置き、「フィルタ効果の追加」から「InkSprout」を選びます
 2. 再生すると、真ん中から塗りが伸びて、元の絵が出てきます
 3. プレビューの点をドラッグすると、始まる場所が変わります。点が透明な所にあっても、いちばん近い絵の所から始まります
 4. 「プリセット」を開いて種類を選び、「適用」を押すと、見た目が変わります
@@ -180,8 +180,8 @@
 [Issues](https://github.com/yumditto/AviUtl2_AutoFill-v2/issues) に、次の3つを書いてください。
 
 - 何をしたら、どうなったか（画像や動画があると助かります）
-- ツタウの版と、AviUtl2 の版
-- ログの中の `[ツタウ]` で始まる行
+- InkSprout の版と、AviUtl2 の版
+- ログの中の `[InkSprout]` で始まる行
 
 ## 項目の一覧
 

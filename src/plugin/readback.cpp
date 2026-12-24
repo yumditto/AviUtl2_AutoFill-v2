@@ -150,7 +150,8 @@ bool read_digest(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, std::vecto
 
 } // namespace
 
-bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputState& state) {
+bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputState& state, bool& fresh) {
+	fresh = false;
 	const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
 	if (n < kMinPixels || g_digest_off || state.rest > 0) {
 		state.rest = std::max(state.rest - 1, 0);
@@ -182,7 +183,8 @@ bool input_unchanged(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, InputS
 	state.width = w;
 	state.height = h;
 	state.color = need_color;
-	state.valid = true;
+	state.valid = false;
+	fresh = true;
 	return false;
 }
 

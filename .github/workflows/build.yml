@@ -66,12 +66,12 @@ jobs:
           $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
           $zip.Entries | ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.FullName }
           $zip.Dispose()
-          foreach ($f in 'package.ini', 'package.txt', 'Plugin/Tsutau/Tsutau.auf2', 'Plugin/Tsutau/LICENSES.txt') {
+          foreach ($f in 'package.ini', 'package.txt', 'Plugin/InkSprout/InkSprout.auf2', 'Plugin/InkSprout/LICENSES.txt') {
             if ($names -notcontains $f) { Write-Error "$f が入っていません"; exit 1 }
           }
 
       - uses: actions/upload-artifact@v7
         with:
-          name: Tsutau-v${{ steps.ver.outputs.version }}
+          name: InkSprout-v${{ steps.ver.outputs.version }}
           path: release/*.au2pkg.zip
           if-no-files-found: error

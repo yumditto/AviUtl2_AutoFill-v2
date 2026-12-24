@@ -54,7 +54,7 @@ jobs:
           $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
           $zip.Entries | ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.FullName }
           $zip.Dispose()
-          foreach ($f in 'package.ini', 'package.txt', 'Plugin/Tsutau/Tsutau.auf2', 'Plugin/Tsutau/LICENSES.txt') {
+          foreach ($f in 'package.ini', 'package.txt', 'Plugin/InkSprout/InkSprout.auf2', 'Plugin/InkSprout/LICENSES.txt') {
             if ($names -notcontains $f) { Write-Error "$f が入っていません"; exit 1 }
           }
 
@@ -64,5 +64,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = Get-ChildItem release -Filter *.au2pkg.zip | ForEach-Object { $_.FullName }
-          gh release create $env:GITHUB_REF_NAME $files --draft --verify-tag --title "ツタウ $env:GITHUB_REF_NAME" --notes-file docs/release_notes.md
+          gh release create $env:GITHUB_REF_NAME $files --draft --verify-tag --title "InkSprout $env:GITHUB_REF_NAME" --notes-file docs/release_notes.md
           if ($LASTEXITCODE -ne 0) { exit 1 }

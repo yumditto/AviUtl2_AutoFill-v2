@@ -215,15 +215,21 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	ArrivalCache& c = cache_slot(d, CacheId{ v->object->id, v->object->index });
 	// 入力の画像が前と同じなら読み戻さない（要るのは、計算し直すときだけ）
 	bool loaded = false;
+	int peak8 = 255;  // 形の見分けで「1」とするアルファ。ふつうは 255。全体が半分より薄い画像だけ、いちばん濃い所の値
 	auto load_input = [&]() {
-		if (!loaded) readback::read_input(v, w, h, need_color, pixels, alpha8);
+		if (loaded) return;
+		readback::read_input(v, w, h, need_color, pixels, alpha8);
+		const int most = *std::max_element(alpha8.begin(), alpha8.end());
+		peak8 = most >= 128 ? 255 : std::max(most, 1);
 		loaded = true;
 	};
 	readback::InputState& input = c.input;
-	if (!readback::input_unchanged(v, w, h, need_color, input)) {
+	bool fresh = false;
+	if (!readback::input_unchanged(v, w, h, need_color, input, fresh)) {
 		load_input();
 		input.alpha_hash = hash_bytes(alpha8.data(), n_px, 0);
 		input.color_hash = need_color ? hash_bytes(pixels.data(), n_px * sizeof(PIXEL_RGBA), 0) : 0;
+		input.valid = fresh;
 	}
 	record.read_back = loaded;
 	timer.end(kStageRead);
@@ -419,11 +425,11 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		hg.add(s.grain.size);
 		hg.add(s.grain.seed);
 		if (c.grain_key == hg.value()) return &c;
-		c.grain_key = hg.value();
 		load_input();
 		auto t_of = [&](size_t i) { return unpack_arrival_t(c.packed, i); };
 		auto part_of = [&](size_t i) { return pack_parts ? static_cast<int>(c.packed.data[i * 4 + 3]) - 0x3c00 : 0; };
-		grain_sites(alpha8.data(), w, h, t_of, part_of, s.grain, c.grains);
+		grain_sites(alpha8.data(), w, h, t_of, part_of, s.grain, c.grains, (peak8 + 1) / 2);
+		c.grain_key = hg.value();
 		return &c;
 	};
 	if (c.valid && c.key == key && c.width == w && c.height == h) return with_grains();
@@ -434,7 +440,9 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	const auto start = std::chrono::steady_clock::now();
 	ArrivalInput in;
 	in.alpha = ImageF(w, h);
-	for (size_t i = 0; i < alpha8.size(); i++) in.alpha.pixels[i] = alpha8[i] / 255.0f;
+	const float per_peak = 1.0f / static_cast<float>(peak8);
+	for (size_t i = 0; i < alpha8.size(); i++) in.alpha.pixels[i] = alpha8[i] * per_peak;
+	in.alpha_peak = peak8 / 255.0;
 	if (s.map_flow && !reuse_field) {
 		in.luma = ImageF(w, h);
 		for (size_t i = 0; i < pixels.size(); i++) {
@@ -743,10 +751,19 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		return run(g_place_ps, static_cast<int>(sizeof(g_place_ps)), target, res, 1, &pp, static_cast<int>(sizeof(pp)), L"別レイヤー");
 	};
 	const LPCWSTR kBefore = L"resource:af2_before", kNext = L"resource:af2_next";
+	// 途中でやめたときは、"object" を元の絵に戻す（合わせた形のまま出さない）
+	struct Restore {
+		FILTER_PROC_VIDEO* v;
+		LPCWSTR from;
+		~Restore() {
+			if (from) v->copy_image_resource(L"object", from);
+		}
+	} restore{ v, nullptr };
 	if (next.on) {
 		// 絵の切りかえ（S15）：元の絵を写しておき、"object" は「元の絵と次の絵を合わせた形」にする。塗りはその上を進む
 		if (!v->copy_image_resource(kBefore, L"object")) return false;
 		made.add(kBefore);
+		restore.from = kBefore;
 		create(kNext);
 		LPCWSTR res[] = { kBefore, kNext };
 		if (!place_image(kNextRaw, next.width, next.height, next.place, false, kNext) ||
@@ -1199,7 +1216,9 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 	if (!result_view) {
 		const int view = s.view == ui::kViewArrival ? 1 : s.view == ui::kViewSeeds ? 2 : s.view == ui::kViewSpeedMap ? 3 : 4;
 		RenderParams rp = render_params(0, view);
-		return render_fill(rp, kNone, L"object", L"確認表示");
+		const bool shown = render_fill(rp, kNone, L"object", L"確認表示");
+		if (shown) restore.from = nullptr;
+		return shown;
 	}
 
 	// 作業用の画像。使うときに作る（1つ目の塗りだけなら1枚、重ねるときは3枚、ぼかすときは1枚足す）。
@@ -1549,6 +1568,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		// 粒を描けないときも、塗りの絵は出す
 		if (!ok2) ok2 = run_final(L"object", last);
 	}
+	if (ok2) restore.from = nullptr;
 	timer.end(kStageDraw);
 	record.drawn = static_cast<int>(plan.draw.size());
 	record.waiting = waiting;

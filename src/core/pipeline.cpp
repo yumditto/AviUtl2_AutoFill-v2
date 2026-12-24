@@ -61,9 +61,11 @@ ArrivalInput scaled_field_input(const ArrivalInput& in, double r, int threads) {
 	ArrivalInput lo;
 	const int w = scaled_size(in.alpha.width, r), h = scaled_size(in.alpha.height, r);
 	lo.alpha = resize_image(in.alpha, w, h, threads);
+	keep_specks(in.alpha, lo.alpha, threads);
 	if (!in.luma.empty()) lo.luma = resize_image(in.luma, w, h, threads);
 	if (!in.wall.empty()) lo.wall = resize_image(in.wall, w, h, threads);
 	if (!in.map_image.empty()) lo.map_image = resize_image(in.map_image, w, h, threads);
+	lo.alpha_peak = in.alpha_peak;
 	lo.border = in.border;
 	lo.border_expand = in.border_expand * r;
 	lo.bridge_auto = in.bridge_auto;
@@ -297,9 +299,19 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 		place_centered(w, h, in.bridge_layer, placed);
 		add_bridge(bridge, placed);
 	}
+	bridge_corners(shape, in.wall, bridge);
+	// 線とレイヤーの橋は、形に触れていない所を使わない（境界の強さが100%でないときは、どこでも通れるのでそのまま）
+	if (in.border >= 1.0 && (!in.bridge_lines.empty() || !in.bridge_layer.empty())) drop_loose_bridge(shape, bridge);
 	f.reach = shape;  // 塗りが通れる所
 	add_bridge(f.reach, bridge);
-	speed_from_alpha(f.reach, in.border, f.speed);
+	if (in.alpha_peak < 1.0) {
+		ImageF open = shape;
+		for (float& a : open.pixels) a *= static_cast<float>(in.alpha_peak);
+		add_bridge(open, bridge);
+		speed_from_alpha(open, in.border, f.speed);
+	} else {
+		speed_from_alpha(f.reach, in.border, f.speed);
+	}
 	tm.add("橋", ms_since(t0));
 
 	// かたまりごと（S12）：通れる所のつながりに番号をつける
@@ -371,7 +383,12 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	std::vector<Source> sources;
 	out.moved = 0;
 	// 始点を画像の値で決めるときの、形（計算解像度の大きさ）
-	auto shape_alpha = [&] { return r == 1.0 ? in.alpha : resize_image(in.alpha, cw, ch, threads); };
+	auto shape_alpha = [&] {
+		if (r == 1.0) return in.alpha;
+		ImageF lo = resize_image(in.alpha, cw, ch, threads);
+		keep_specks(in.alpha, lo, threads);
+		return lo;
+	};
 	const bool split = !f.part.empty();	 // かたまりごと（S12）
 	if (in.source == SourceKind::Noise) {
 		NoiseSeedParams np = in.noise;
@@ -511,8 +528,14 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 	t0 = Clock::now();
 	ImageF speed_settled;
 	const ImageF& speed_out = r != 1.0 ? speed_full : speed_calc;
-	settle_faint(in.alpha, speed_out, t, speed_settled, in.split_parts || in.bridge_auto, in.split_parts ? 0.0 : in.bridge_max_distance, part,
-				 threads);
+	std::vector<std::pair<size_t, int32_t>> moved_part;
+	settle_faint(in.alpha, speed_out, t, speed_settled, in.split_parts || in.bridge_auto, in.split_parts ? 0.0 : in.bridge_max_distance, part, threads,
+				 &moved_part);
+	if (!moved_part.empty()) {
+		if (part != &part_full) part_full = *part;
+		part = &part_full;
+		for (const auto& [i, p] : moved_part) part_full.pixels[i] = p;
+	}
 	const bool moves = trailing && std::any_of(trails.begin(), trails.end(), [](const Trail& trail) { return trail.size() > 1; });
 	if (moves) {
 		if (speed_settled.empty()) speed_settled = speed_out;

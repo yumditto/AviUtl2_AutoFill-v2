@@ -1,4 +1,4 @@
-# ツタウ
+# InkSprout
 
 ロゴ・文字・図形・イラストの絵柄に沿って、塗りが伸びていくアニメーションを作る、AviUtl2（AviUtl ExEdit2）用のフィルタ効果です。マスクやパスは要りません。オブジェクトに掛けるだけで動きます。
 
@@ -17,9 +17,9 @@
 
 AviUtl2 v2.1.22 以降が必要です。
 
-1. [Releases](https://github.com/yumditto/AviUtl2_AutoFill-v2/releases) から `Tsutau-v….au2pkg.zip` をダウンロードする（解凍しない）
+1. [Releases](https://github.com/yumditto/AviUtl2_AutoFill-v2/releases) から `InkSprout-v….au2pkg.zip` をダウンロードする（解凍しない）
 2. AviUtl2 のプレビューにドラッグして入れ、AviUtl2 を起動し直す
-3. オブジェクトに「フィルタ効果の追加」から「ツタウ」を掛けて、再生する
+3. オブジェクトに「フィルタ効果の追加」から「InkSprout」を掛けて、再生する
 
 使い方と全部の項目は [説明書](docs/manual.md) にあります。
 

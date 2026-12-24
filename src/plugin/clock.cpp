@@ -325,14 +325,15 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 		tracks[k] = PointTracks{ moving_track(v, d, u.x, sections), moving_track(v, d, u.y, sections), moving_track(v, d, u.radius, sections) };
 		move_points = move_points || tracks[k].any();
 	}
-	const std::vector<double>*evolution = nullptr, *scale = nullptr, *brightness = nullptr, *contrast = nullptr;
+	const std::vector<double>*complexity = nullptr, *evolution = nullptr, *scale = nullptr, *brightness = nullptr, *contrast = nullptr;
 	if (turbulence) {
+		complexity = moving_track(v, d, ui.turb_complexity, sections);
 		evolution = moving_track(v, d, ui.turb_evolution, sections);
 		scale = moving_track(v, d, ui.turb_scale, sections);
 		brightness = moving_track(v, d, ui.turb_brightness, sections);
 		contrast = moving_track(v, d, ui.turb_contrast, sections);
 	}
-	const bool move_map = evolution || scale || brightness || contrast;
+	const bool move_map = complexity || evolution || scale || brightness || contrast;
 	if (!move_points && !move_map) return out;
 	const double fps = fps_of(v);
 	// 使うのは100%になるまでと、ループの1周期の中だけ
@@ -382,6 +383,7 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 			q.t = out.ratio ? 0.0 : time[f];
 			q.u = out.ratio ? time[f] : 0.0;
 			q.params = s.turbulence;
+			q.params.complexity = static_cast<int>(std::lround(at(complexity, s.turbulence.complexity, frame)));
 			q.params.evolution = at(evolution, s.turbulence.evolution, frame);
 			q.params.scale = std::max(at(scale, s.turbulence.scale, frame), 1.0);
 			q.params.brightness = brightness ? at(brightness, 0.0, frame) / 100.0 : s.turbulence.brightness;
@@ -389,7 +391,8 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 			if (f > 0) {
 				const auto& b = all.back().params;
 				way.push_back(way.back() + std::abs(q.params.evolution - b.evolution) / 360.0 + std::abs(std::log(q.params.scale / b.scale)) * 2.0 +
-							  std::abs(q.params.brightness - b.brightness) + std::abs(q.params.contrast - b.contrast) / 200.0);
+							  std::abs(q.params.brightness - b.brightness) + std::abs(q.params.contrast - b.contrast) / 200.0 +
+							  std::abs(q.params.complexity - b.complexity) * 0.5);
 			}
 			all.push_back(q);
 		}

@@ -9,6 +9,7 @@
 #include "af2_version.h"
 #include "anchors.h"
 #include "core/margin.h"
+#include "core/shards.h"
 #include "diag.h"
 #include "effect_data.h"
 #include "engine.h"
@@ -67,8 +68,7 @@ bool proc_video(FILTER_PROC_VIDEO* video) {
 		}
 		// かけら・粒（S15）が飛ぶ分
 		const Settings s = read_settings();
-		if (s.shard.size > 0.0)
-			fills[n_margin++] = FillMargin{ s.shard.size + (s.shard_pose.fly ? s.shard_pose.distance : 0.0), 0.0, 0.0 };
+		if (s.shard.size > 0.0) fills[n_margin++] = FillMargin{ shard_reach(s.shard, s.shard_pose, w, h), 0.0, 0.0 };
 		if (s.grain.amount > 0.0) fills[n_margin++] = FillMargin{ grain_reach(s.grain), 0.0, 0.0 };
 		// 先端のゆがみ（S12）は、塗りの上からさらにずらす
 		const double spread = ui.edge_blur->value + std::max(ui.warp_amount->value, 0.0);

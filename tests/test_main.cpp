@@ -1,5 +1,6 @@
 // core の単体テスト（外部ライブラリなし）
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1718,6 +1719,125 @@ TEST(shards_split_and_settle) {
 	float most = 0.0f;
 	for (size_t i = 0; i < frame.tiles.tiles.size(); i += 4) most = std::max(most, af2::half_to_float(frame.tiles.tiles[i + 2]));
 	CHECK(most < 96.0f);
+}
+
+// S15：かけらが画像の外へ出る量は、余白（shard_reach）に収まる
+TEST(shards_stay_in_margin) {
+	const int w = 160, h = 110;
+	for (int shape = 0; shape < 4; shape++) {
+		for (double size : { 1.0, 12.0, 45.0, 90.0 }) {
+			for (int fly = 0; fly < 2; fly++) {
+				af2::ImageF alpha(w, h, 1.0f), t(w, h, 5.0f), speed(w, h, 1.0f);
+				af2::ShardParams p;
+				p.size = size;
+				p.shape = static_cast<af2::ShardShape>(shape);
+				p.width = 30.0;
+				p.seed = static_cast<uint32_t>(size);
+				af2::ShardMap map;
+				af2::split_shards(alpha, nullptr, p, t, speed, map, 2);
+				af2::ShardPose pose;
+				pose.fly = fly == 1;
+				pose.distance = 7.0;
+				pose.spin_deg = 180.0;
+				pose.width = 30.0;
+				double out = 0.0;
+				for (double now : { 5.1, 7.0, 9.0, 12.0, 20.0 }) {
+					af2::ShardFrame frame;
+					af2::pose_shards(map, { now }, pose, frame);
+					std::vector<std::array<double, 6>> m(map.shards.size() + 1);	// cos, sin, 倍率, ずれ, 動いているか
+					for (int k = 0; k < frame.moving; k++) {
+						const uint16_t* q = &frame.move[static_cast<size_t>(k) * 4];
+						const size_t id = static_cast<size_t>(af2::half_to_float(q[0]) * 1024.0f + af2::half_to_float(q[1]));
+						const uint16_t* c = &frame.cells[id * 8];
+						m[id] = { af2::half_to_float(c[1]), af2::half_to_float(c[2]), af2::half_to_float(c[3]), af2::half_to_float(q[2]), af2::half_to_float(q[3]), 1.0 };
+					}
+					for (int y = 0; y < h; y++) {
+						for (int x = 0; x < w; x++) {
+							const uint16_t* q = &map.id[(static_cast<size_t>(y) * w + x) * 4];
+							const size_t id = static_cast<size_t>(af2::half_to_float(q[0]) * 1024.0f + af2::half_to_float(q[1]));
+							if (m[id][5] == 0.0) continue;
+							const auto& s = map.shards[id - 1];
+							const double dx = (x + 0.5 - s.x) * m[id][2], dy = (y + 0.5 - s.y) * m[id][2];
+							for (double sign : { -1.0, 1.0 }) {
+								const double qx = s.x + m[id][3] + dx * m[id][0] - sign * dy * m[id][1], qy = s.y + m[id][4] + sign * dx * m[id][1] + dy * m[id][0];
+								out = std::max({ out, -qx, qx - w, -qy, qy - h });
+							}
+						}
+					}
+				}
+				const double reach = af2::shard_reach(p, pose, w, h);
+				CHECK(out + 0.5 <= reach);
+				if (out + 0.5 > reach) std::printf("  shape %d size %.0f fly %d: %.1f > %.1f\n", shape, size, fly, out, reach);
+			}
+		}
+	}
+}
+
+// S15：全体が半透明の画像でも、離れた形・ドット絵の角・離れた橋で止まらない
+TEST(faint_corner_and_loose_bridge) {
+	const int w = 60, h = 40;
+	auto box = [&](af2::ImageF& a, int x0, int y0, int x1, int y1) {
+		for (int y = y0; y < y1; y++)
+			for (int x = x0; x < x1; x++) a.at(x, y) = 1.0f;
+	};
+	auto solve = [&](const af2::ArrivalInput& in) {
+		af2::ArrivalField f;
+		af2::ArrivalOutput out;
+		af2::compute_arrival(in, f, out, 2);
+		return out;
+	};
+	auto t_at = [&](const af2::ArrivalOutput& o, int x, int y) { return af2::unpack_arrival_t(o.packed, static_cast<size_t>(y) * w + x); };
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	in.border = 1.0;
+	in.bridge_auto = true;
+	in.bridge_max_distance = 100.0;
+	in.bridge_thickness = 3.0;
+	in.points = { af2::Source{ 10.0, 20.0, 1.0, 0.0 } };
+	// 角だけで触れた2つの形（片方の点から、もう片方も塗られる）
+	box(in.alpha, 5, 5, 25, 25);
+	box(in.alpha, 25, 25, 50, 35);
+	af2::ArrivalOutput o = solve(in);
+	CHECK(t_at(o, 45, 30) != af2::kNever && t_at(o, 45, 30) > 30.0f);
+	// 逆向きの角
+	af2::ArrivalInput flip = in;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) flip.alpha.at(x, y) = in.alpha.at(w - 1 - x, y);
+	flip.points = { af2::Source{ 50.0, 20.0, 1.0, 0.0 } };
+	CHECK(t_at(solve(flip), 14, 30) != af2::kNever);
+	// 線画の線が形を分けている角には、橋を置かない
+	af2::ImageF bridge(w, h, 0.0f), wall(w, h, 0.0f);
+	af2::bridge_corners(in.alpha, af2::ImageF(), bridge);
+	CHECK(bridge.at(25, 24) == 1.0f && bridge.at(24, 25) == 1.0f);
+	bridge = af2::ImageF(w, h, 0.0f);
+	wall.at(25, 24) = 1.0f;
+	af2::bridge_corners(in.alpha, wall, bridge);
+	CHECK(bridge.at(25, 24) == 0.0f && bridge.at(24, 25) == 0.0f);
+	// 橋が別の点に角で触れるとき（ジグザグの点）も、全部つながる
+	af2::ArrivalInput dots = in;
+	dots.alpha = af2::ImageF(w, h, 0.0f);
+	dots.split_parts = true;
+	dots.source = af2::SourceKind::Edge;
+	for (int k = 0; k < 6; k++) dots.alpha.at(10 + (k % 2) * 2 + k / 2, 10 + k) = dots.alpha.at(11, 11) = 1.0f;
+	const af2::ArrivalOutput z = solve(dots);
+	for (size_t i = 0; i < dots.alpha.pixels.size(); i++)
+		if (dots.alpha.pixels[i] > 0.0f) CHECK(af2::unpack_arrival_t(z.packed, i) != af2::kNever);
+	// 半透明の画像（割った数を渡す）：境界の強さ100%では、速さは元のアルファのまま
+	af2::ArrivalInput faint = in;
+	faint.alpha_peak = 0.4;
+	const af2::ArrivalOutput q = solve(faint);
+	CHECK(q.packed.scale > 0.0f && std::abs(t_at(q, 20, 20) / t_at(o, 20, 20) - 1.0f / 0.4f) < 0.05f);
+	CHECK(t_at(q, 45, 30) != af2::kNever);
+	// 形に触れていない橋には、点を動かさない
+	af2::ArrivalInput loose = in;
+	loose.points = { af2::Source{ 55.0, 2.0, 1.0, 0.0 } };
+	loose.bridge_lines = { af2::Segment{ 54.0, 3.0, 58.0, 3.0 }, af2::Segment{ 40.0, 30.0, 58.0, 12.0 } };
+	const af2::ArrivalOutput l = solve(loose);
+	CHECK(t_at(l, 10, 10) != af2::kNever && t_at(l, 45, 30) != af2::kNever);
+	af2::ImageF lines(w, h, 0.0f);
+	af2::draw_segments(loose.bridge_lines, 3.0, lines);
+	af2::drop_loose_bridge(in.alpha, lines);
+	CHECK(lines.at(56, 3) == 0.0f && lines.at(54, 16) > 0.5f);	// 形につながる線は、外側も残る
 }
 
 // S15：タイルの表。物がかかるタイル全部に、番号の順で並ぶ
