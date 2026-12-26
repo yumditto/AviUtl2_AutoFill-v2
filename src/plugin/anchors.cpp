@@ -43,7 +43,7 @@ int value_index_for_drag(ANCHOR_SECTION* anchor, LPCWSTR item_name) {
 			for (int i = 0; i < info.param_num && i < 8 && pos < 200; i++)
 				pos += std::swprintf(values + pos, 256 - pos, L"%ls%.1f", i ? L"," : L"", info.param[i]);
 		}
-		log::info(L"[AutoFill2] アンカー：項目=%ls 情報=%ls 区間の数=%d 選択中の区間=%d 値の数=%d 値=[%ls] 移動方法=%ls 書き込む番号=%d",
+		log::verbose(L"アンカー：項目=%ls 情報=%ls 区間の数=%d 選択中の区間=%d 値の数=%d 値=[%ls] 移動方法=%ls 書き込む番号=%d",
 				  item_name, has_info ? L"取得" : L"取得失敗", section_num, section, info.param_num, values,
 				  info.mode ? info.mode : L"(なし)", index);
 	}

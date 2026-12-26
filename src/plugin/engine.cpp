@@ -376,7 +376,7 @@ int detect_frame_base(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR item, double 
 	}
 	if (base != d->frame_base) {
 		d->frame_base = base;
-		log::info(L"[AutoFill2] %lsを読むフレーム番号：%ls（今のフレーム=%d、開始フレーム=%d、オブジェクト基準で%.3f、シーン基準で%.3f、今の値%.3f）",
+		log::verbose(L"%lsを読むフレーム番号：%ls（今のフレーム=%d、開始フレーム=%d、オブジェクト基準で%.3f、シーン基準で%.3f、今の値%.3f）",
 				  item, base == 0 ? L"オブジェクト基準" : L"シーン基準", o->frame, o->frame_s, v0, v1, value_now);
 	}
 	if (!m0 && !m1) return -2;	// どちらも合わない（読めない）
@@ -443,12 +443,12 @@ const SpeedTable& speed_table(FILTER_PROC_VIDEO* v, EffectData* d, const Setting
 	if (speeds.size() >= 2) {
 		d->speed.table.build(speeds, fps, s.exposure);
 		d->speed.from_track = true;
-		log::info(L"[AutoFill2] 速度の表を作った：%d フレーム、最後の t=%.1f", static_cast<int>(speeds.size()),
+		log::verbose(L"速度の表を作った：%d フレーム、最後の t=%.1f", static_cast<int>(speeds.size()),
 				  d->speed.table.values().back());
 	} else {
 		d->speed.table.build_constant(s.speed, fps, s.exposure, frames + 1);
 		d->speed.from_track = false;
-		log::warn(L"[AutoFill2] 速度をフレームごとに読めないので、今の値 %.1f で一定として表を作った", s.speed);
+		log::warn(L"速度をフレームごとに読めないので、今の値 %.1f で一定として表を作った", s.speed);
 	}
 	return d->speed.table;
 }
@@ -501,10 +501,10 @@ const ProgressTimeline* progress_timeline(FILTER_PROC_VIDEO* v, EffectData* d, c
 		pc.from_track = values.size() >= 2;
 		pc.timeline.build(std::move(values), fps);
 		if (pc.from_track)
-			log::info(L"[AutoFill2] 進行度の表を作った：%d フレーム（%ls）", static_cast<int>(pc.timeline.values().size()),
+			log::verbose(L"進行度の表を作った：%d フレーム（%ls）", static_cast<int>(pc.timeline.values().size()),
 					  pc.timeline.animated() ? L"動きあり" : L"動きなし");
 		else
-			log::warn(L"[AutoFill2] 進行度をフレームごとに読めないので、塗り2〜5の開始などは前の動きで計算する");
+			log::warn(L"進行度をフレームごとに読めないので、塗り2〜5の開始などは前の動きで計算する");
 	}
 	if (!pc.from_track || !pc.timeline.animated()) return nullptr;
 	return &pc.timeline;
@@ -584,8 +584,8 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int
 	if (d->last_layer[purpose] != layer || d->last_layer_state[purpose] != state) {
 		d->last_layer[purpose] = layer;
 		d->last_layer_state[purpose] = state;
-		if (ok) log::info(L"[AutoFill2] %ls：レイヤー%d（\"%ls\"）を読んだ（%dx%d）", label, layer, name, lw, lh);
-		else log::warn(L"[AutoFill2] %ls：レイヤー%d（\"%ls\"）を読めない", label, layer, name);
+		if (ok) log::info(L"%ls：レイヤー%d（\"%ls\"）を読んだ（%dx%d）", label, layer, name, lw, lh);
+		else log::warn(L"%ls：レイヤー%d（\"%ls\"）を読めない", label, layer, name);
 	}
 	if (!ok) return false;
 	value = ImageF(lw, lh);
@@ -646,7 +646,7 @@ public:
 		double total = 0.0;
 		for (int i = 0; i < kStageCount; i++)
 			if (i != kStageCalc) total += sum_[i] * k;
-		log::info(L"[AutoFill2] 描画の平均（%d 回）：%.2f ms（読み戻し=%.2f 確認=%.2f 準備=%.2f 送る=%.2f 描く=%.2f）、ほかに到達時間の計算 %d 回（1回 %.1f ms）、"
+		log::verbose(L"描画の平均（%d 回）：%.2f ms（読み戻し=%.2f 確認=%.2f 準備=%.2f 送る=%.2f 描く=%.2f）、ほかに到達時間の計算 %d 回（1回 %.1f ms）、"
 				  L"始まる前 %d 回、塗り終わり %d 回、描いた塗り %d / %d、いちばん進んだ先端 %.0f / %.0f、届かない所 %ls",
 				  count_, total, sum_[kStageRead] * k, sum_[kStageCheck] * k, sum_[kStagePlan] * k, sum_[kStageSend] * k, sum_[kStageDraw] * k,
 				  calculated_, calculated_ > 0 ? sum_[kStageCalc] / calculated_ : 0.0, waiting_, as_is_, drawn_, fills_,
@@ -1034,7 +1034,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		compute_from_field(in, c.field, out, threads_for_pixels(static_cast<long long>(w) * h));
 	} catch (const std::exception&) {
 		// メモリ不足やスレッドを作れないとき。例外をAviUtl2に返さない
-		log::warn(L"[AutoFill2] 到達時間を計算できない（メモリ不足など）：%dx%d", w, h);
+		log::warn(L"到達時間を計算できない（メモリ不足など）：%dx%d", w, h);
 		c.valid = false;
 		c.field_valid = false;
 		return nullptr;
@@ -1057,7 +1057,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 						  : s.source == ui::kSourceEdge		  ? L"辺"
 						  : s.source == ui::kSourceBrightness ? L"明るさ"
 															  : L"レイヤー";
-	log::info(L"[AutoFill2] 到達時間を計算%ls：%dx%d 始点=%ls%ls 形=%d 橋=%d%ls 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms",
+	log::verbose(L"到達時間を計算%ls：%dx%d 始点=%ls%ls 形=%d 橋=%d%ls 線=%d 届いた=%d px Tの最大=%.1f 個別=%d %.1f ms",
 			  reuse_field ? L"（始点から先だけ）" : L"", w, h, kind, out.moved ? L"（透明な点を近い所へ動かした）" : L"",
 			  c.field.bridges.components, c.field.bridges.bridges,
 			  s.parts_on ? (L" かたまり=" + std::to_wstring(c.parts.size())).c_str() : L"",
@@ -1071,7 +1071,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		std::swprintf(buf, 96, L" %ls=%.1f", to_wide(name).c_str(), t);
 		detail += buf;
 	}
-	log::info(L"[AutoFill2]   内訳(ms):%ls / キャッシュ %zu 個 %.1f MB（全体 %.1f MB）", detail.c_str(), d->arrival.size(),
+	log::verbose(L"  内訳(ms):%ls / キャッシュ %zu 個 %.1f MB（全体 %.1f MB）", detail.c_str(), d->arrival.size(),
 			  d->cache_bytes / 1048576.0, total / 1048576.0);
 	record.calculated = true;
 	timer.end(kStageCalc);
@@ -1088,7 +1088,7 @@ struct Backdrop {
 // X軸・Y軸の回転、Z、カメラ制御は入れない（docs/05 #45）。使えないときは false（透かすだけになる）
 bool copy_backdrop(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR name, Backdrop& out) {
 	auto fail = [&](const wchar_t* why) {
-		if (d->backdrop_state != 1) log::warn(L"[AutoFill2] 液体の屈折：%ls。後ろは曲げずに、透かすだけにする", why);
+		if (d->backdrop_state != 1) log::warn(L"液体の屈折：%ls。後ろは曲げずに、透かすだけにする", why);
 		d->backdrop_state = 1;
 		return false;
 	};
@@ -1118,7 +1118,7 @@ bool copy_backdrop(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR name, Backdrop& 
 	out.pos[0] = static_cast<float>(bw * 0.5 + x * kx - (m[0] * cx + m[1] * cy));
 	out.pos[1] = static_cast<float>(bh * 0.5 + y * ky - (m[2] * cx + m[3] * cy));
 	if (d->backdrop_state != 2) {
-		log::info(L"[AutoFill2] 液体の屈折：後ろの画面を読んだ（%d×%d、シーン %d×%d、位置 %.1f, %.1f、拡大率 %.2f×%.2f、回転 %.1f、中心 %.1f, %.1f、グループ=%ls カメラ=%ls）",
+		log::info(L"液体の屈折：後ろの画面を読んだ（%d×%d、シーン %d×%d、位置 %.1f, %.1f、拡大率 %.2f×%.2f、回転 %.1f、中心 %.1f, %.1f、グループ=%ls カメラ=%ls）",
 				  bw, bh, v->scene->width, v->scene->height, x, y, sx, sy, rz, cx, cy, v->object->is_group_target() ? L"はい" : L"いいえ",
 				  v->object->is_camera_target() ? L"はい" : L"いいえ");
 		d->backdrop_state = 2;
@@ -1389,12 +1389,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 		}
 	}
 	const bool draw_light = !fronts.empty();
-	// 塗りの拡大の最大（形を保つ塗りは除く）。形の外に出た所は、元画像のアルファを掛けない
-	double max_grow = 0.0;
-	for (int k = 0; k < s.fill_count; k++)
-		if (!s.fills[k].keep_shape) max_grow = std::max(max_grow, s.fills[k].grow);
 	// 元画像の塗りが全部を覆っていて、ほかに足す物が無ければ、元画像のまま（GPU で何もしない）
-	if (result_view && plan.source_only && !draw_line && !draw_light && !use_look && !use_warp && max_grow <= 0.0 && s.output == ui::kOutputResult &&
+	if (result_view && plan.source_only && !draw_line && !draw_light && !use_look && !use_warp && s.output == ui::kOutputResult &&
 		s.composite == ui::kCompositeNone && !s.preview_input) {
 		timer.end(kStagePlan);
 		record.as_is = true;
@@ -1473,7 +1469,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 	const LPCWSTR kFillLayer = L"resource:af2_fill_layer";
 	const LPCWSTR kBackdrop = L"resource:af2_backdrop";
 	const LPCWSTR kNone = L"resource:af2_none";	 // 使わない所に渡す1×1の透明
-	const LPCWSTR kWork[4] = { L"resource:af2_work0", L"resource:af2_work1", L"resource:af2_work2", L"resource:af2_work3" };
+	const LPCWSTR kWork[5] = { L"resource:af2_work0", L"resource:af2_work1", L"resource:af2_work2", L"resource:af2_work3", L"resource:af2_work4" };
 	std::vector<LPCWSTR> made;
 	auto release_all = [&]() {
 		for (LPCWSTR r : made) v->release_image_resource(r);
@@ -1489,7 +1485,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		return true;
 	};
 	if (!copy_object(kSrc)) {
-		log::warn(L"[AutoFill2] 描画：元画像のコピーに失敗");
+		log::warn(L"描画：元画像のコピーに失敗");
 		return false;
 	}
 	static const uint16_t kClear[4] = { 0, 0, 0, 0 };
@@ -1536,7 +1532,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		(!part_table.empty() && !upload(kParts, part_table.data(), static_cast<int>(clocks.size()), part_rows)) ||
 		(!speed_map.empty() && !upload(kSpeedMap, speed_map.data(), w, h)) ||
 		(has_geom && !upload_cached(kGeom, c.geom_half, cache->geom_gpu))) {
-		log::warn(L"[AutoFill2] 描画：T・表・形の送信に失敗");
+		log::warn(L"描画：T・表・形の送信に失敗");
 		release_all();
 		return false;
 	}
@@ -1634,14 +1630,14 @@ bool render(FILTER_PROC_VIDEO* v) {
 		if (d->last_fill_layer[k] != f.layer || d->last_fill_layer_state[k] != state) {
 			d->last_fill_layer[k] = f.layer;
 			d->last_fill_layer_state[k] = state;
-			if (fill_layer_made) log::info(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読んだ", k + 1, f.layer, name);
-			else log::warn(L"[AutoFill2] 塗り%dのレイヤー%d（\"%ls\"）を読めない", k + 1, f.layer, name);
+			if (fill_layer_made) log::info(L"塗り%dのレイヤー%d（\"%ls\"）を読んだ", k + 1, f.layer, name);
+			else log::warn(L"塗り%dのレイヤー%d（\"%ls\"）を読めない", k + 1, f.layer, name);
 		}
 		return fill_layer_made ? kFillLayer : kNone;
 	};
 	auto run = [&](const BYTE* code, int size, LPCWSTR target, LPCWSTR* res, int n, void* params, int params_size, const wchar_t* what) {
 		const bool ok = v->exec_pixelshader_data(code, size, target, res, n, params, params_size, nullptr, nullptr);
-		if (!ok) log::warn(L"[AutoFill2] 描画：シェーダーの実行に失敗（%ls）", what);
+		if (!ok) log::warn(L"描画：シェーダーの実行に失敗（%ls）", what);
 		return ok;
 	};
 	auto render_fill = [&](RenderParams& rp, LPCWSTR layer, LPCWSTR target, const wchar_t* what) {
@@ -1660,8 +1656,8 @@ bool render(FILTER_PROC_VIDEO* v) {
 
 	// 作業用の画像。使うときに作る（1つ目の塗りだけなら1枚、重ねるときは3枚、ぼかすときは1枚足す）。
 	// どれもシェーダーで全部の画素を書くので、最初の中身はいらない
-	constexpr int kBlurWork = 3;
-	bool work_made[4] = {};
+	constexpr int kBlurWork = 4;
+	bool work_made[5] = {};
 	auto work = [&](int i) -> LPCWSTR {
 		if (!work_made[i]) {
 			v->create_image_resource(kWork[i], nullptr, w, h);
@@ -1699,22 +1695,40 @@ bool render(FILTER_PROC_VIDEO* v) {
 		return run(g_blur_ps, static_cast<int>(sizeof(g_blur_ps)), image, r1, 2, &bp, static_cast<int>(sizeof(bp)), what);
 	};
 	int acc = -1;  // 今までの重ねが入っている作業用の画像（−1 = まだ何も無い）
-	auto free_work = [&](int other) {	 // acc でも other でもない物
+	// 形の外に出る塗り（形を保たない拡大・ぼかし・ディスプレイスと、縁取りの光）だけの重ね。
+	// 縁のピクセルの、形の外の分に使う（final_ps.hlsl）。無ければ −1、全部が形の外に出るなら acc と同じ番号
+	int spill = -1;
+	auto free_work = [&](int other) {	 // acc・spill・other のどれでもない物（多くても4枚目で見つかる）
 		for (int i = 0;; i++)
-			if (i != acc && i != other) return i;
+			if (i != acc && i != spill && i != other) return i;
 	};
-	// 作業用の画像 layer を今までの重ねに足す
-	auto add_layer = [&](int layer, int mode, double opacity, const wchar_t* what) {
-		if (acc < 0 && opacity >= 1.0) {
-			acc = layer;	 // 下が何も無く、不透明度100%なら、合成の結果は同じ絵（plan が下の無いシルエット・ステンシルを外している）
+	// 作業用の画像 layer（−1 = 透明）を、重ね stack に足す
+	auto add_to = [&](int& stack, int layer, int mode, double opacity, const wchar_t* what) {
+		if (stack < 0 && opacity >= 1.0) {
+			stack = layer;	 // 下が何も無く、不透明度100%なら、合成の結果は同じ絵（plan が下の無いシルエット・ステンシルを外している）
 			return true;
 		}
 		const int target = free_work(layer);
-		CompositeParams cp{ mode, static_cast<float>(opacity), acc < 0 ? 1 : 0, 0 };
-		LPCWSTR res[] = { acc < 0 ? kNone : kWork[acc], kWork[layer] };
+		CompositeParams cp{ mode, static_cast<float>(opacity), stack < 0 ? 1 : 0, 0 };
+		LPCWSTR res[] = { stack < 0 ? kNone : kWork[stack], layer < 0 ? kNone : kWork[layer] };
 		const bool done = run(g_composite_ps, static_cast<int>(sizeof(g_composite_ps)), work(target), res, 2, &cp, static_cast<int>(sizeof(cp)), what);
-		acc = target;
+		stack = target;
 		return done;
+	};
+	// layer を今までの重ねに足す。outside：形の外に出る物
+	auto add_layer = [&](int layer, int mode, double opacity, bool outside, const wchar_t* what) {
+		const bool same = outside && spill == acc;
+		if (!add_to(acc, layer, mode, opacity, what)) return false;
+		if (same) {
+			spill = acc;
+			return true;
+		}
+		// 形の外では、シルエット・ステンシルの下に何も無ければ何も残らない
+		const bool erase = mode == ui::kBlendSilhouette || mode == ui::kBlendStencil;
+		if (outside && !(erase && spill < 0)) return add_to(spill, layer, mode, opacity, what);
+		// 形の中だけのステンシルは、形の外では全部を消す（acc に足したあとなので、layer の画像は使い回してよい）
+		if (!outside && mode == ui::kBlendStencil && spill >= 0) return add_to(spill, -1, mode, opacity, what);
+		return true;
 	};
 	bool ok = true;
 	for (int k : plan.draw) {
@@ -1722,7 +1736,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 		const int layer = free_work(-1);
 		RenderParams rp = render_params(k, 0);
 		ok = render_fill(rp, fill_layer_of(k), work(layer), L"塗り") && (f.blur <= 0.0 || blur_image(kWork[layer], f.blur, f.keep_shape, L"ぼかし")) &&
-			 add_layer(layer, f.blend, f.opacity, L"合成");
+			 add_layer(layer, f.blend, f.opacity, !f.keep_shape && (f.grow > 0.0 || f.blur > 0.0 || f.displace > 0.0), L"合成");
 		if (!ok) break;
 	}
 
@@ -1803,10 +1817,16 @@ bool render(FILTER_PROC_VIDEO* v) {
 				std::copy(b.pos, b.pos + 2, sp.bg_pos);
 			}
 		}
-		const int target = free_work(slope_work);
-		LPCWSTR res[] = { kWork[acc], arrival_res, geom_res, slope, parts_res, back };
-		ok = ok && run_surface(g_look_ps, static_cast<int>(sizeof(g_look_ps)), target, res, 6, L"水彩・液体");
-		if (ok) acc = target;
+		auto look = [&](int& stack) {
+			const int target = free_work(slope_work);
+			LPCWSTR res[] = { kWork[stack], arrival_res, geom_res, slope, parts_res, back };
+			ok = ok && run_surface(g_look_ps, static_cast<int>(sizeof(g_look_ps)), target, res, 6, L"水彩・液体");
+			if (ok) stack = target;
+		};
+		const bool same = spill == acc;
+		if (spill >= 0 && !same) look(spill);
+		look(acc);
+		if (same) spill = acc;
 	}
 	if (ok && draw_line) {
 		// 今の先端に幅 px の線（単色、帯は今の t だけ）。形の外には出さない。光はぼかして加算で重ねる
@@ -1824,31 +1844,29 @@ bool render(FILTER_PROC_VIDEO* v) {
 		rp.tip_width = 0.0f;
 		rp.line_width = static_cast<float>(s.line_width);
 		const int layer = free_work(-1);
-		ok = render_fill(rp, kNone, work(layer), L"縁取り") && add_layer(layer, ui::kBlendNormal, s.line_opacity, L"縁取り");
+		ok = render_fill(rp, kNone, work(layer), L"縁取り") && add_layer(layer, ui::kBlendNormal, s.line_opacity, false, L"縁取り");
 		if (ok && s.line_glow > 0.0) {
 			// 線の絵が今の重ねそのもの（塗りが無い）なら、ぼかすと線まで消えるので描き直す
 			const int glow = acc == layer ? free_work(-1) : layer;
 			if (glow != layer) ok = render_fill(rp, kNone, work(glow), L"縁取り");
-			ok = ok && blur_image(kWork[glow], s.line_glow, false, L"縁取りの光") && add_layer(glow, ui::kBlendAdd, s.line_opacity, L"縁取りの光");
+			ok = ok && blur_image(kWork[glow], s.line_glow, false, L"縁取りの光") && add_layer(glow, ui::kBlendAdd, s.line_opacity, true, L"縁取りの光");
 		}
 	}
 	if (fill_layer_made) v->release_image_resource(kFillLayer);
 	struct FinalParams {
-		int composite, has_fill, preview;
-		float max_grow;
+		int composite, has_fill, preview, has_spill;
 		int output, ready, unused[2];
 	};
 	static_assert(sizeof(FinalParams) == 32, "constant buffer size");
 	auto run_final = [&](LPCWSTR target, FinalParams fp) {
-		LPCWSTR res[] = { acc < 0 ? kNone : kWork[acc], kSrc, speed_map.empty() ? kNone : kSpeedMap, geom_res };	// 塗りが無ければ t0 は読まない
+		LPCWSTR res[] = { acc < 0 ? kNone : kWork[acc], kSrc, speed_map.empty() ? kNone : kSpeedMap, spill < 0 ? kNone : kWork[spill] };	// 塗りが無ければ t0 は読まない
 		return run(g_final_ps, static_cast<int>(sizeof(g_final_ps)), target, res, 4, &fp, static_cast<int>(sizeof(fp)), L"仕上げ");
 	};
-	const float grow = static_cast<float>(max_grow);
 	bool ready = false;
 	if (ok && use_warp && acc >= 0 && has_geom) {
 		// 先端のゆがみ：縁のアルファまで掛けた絵を作ってから、ずらして読む
 		const int whole = free_work(-1);
-		ok = run_final(work(whole), FinalParams{ ui::kCompositeNone, 1, 0, grow, ui::kOutputResult, 0, { 0, 0 } });
+		ok = run_final(work(whole), FinalParams{ ui::kCompositeNone, 1, 0, spill >= 0 ? 1 : 0, ui::kOutputResult, 0, { 0, 0 } });
 		if (ok) {
 			acc = whole;
 			const int target = free_work(-1);
@@ -1858,7 +1876,7 @@ bool render(FILTER_PROC_VIDEO* v) {
 			ready = ok;
 		}
 	}
-	const FinalParams last{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, grow, s.output, ready ? 1 : 0, { 0, 0 } };
+	const FinalParams last{ s.composite, ok && acc >= 0 ? 1 : 0, s.preview_input ? 1 : 0, spill >= 0 ? 1 : 0, s.output, ready ? 1 : 0, { 0, 0 } };
 	bool ok2 = false;
 	if (ok && draw_light) {
 		// 先端の光（S13）は、仕上げた絵の上に足す（縁のアルファを掛けると、形の縁で光が切れて見えるため）

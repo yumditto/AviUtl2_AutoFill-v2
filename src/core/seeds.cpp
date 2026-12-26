@@ -10,8 +10,9 @@
 
 namespace af2 {
 
-void noise_seeds(int width, int height, const NoiseSeedParams& p, const std::function<double(double)>& sec_to_t, ImageF& initial,
+void noise_seeds(const ImageF& alpha, const NoiseSeedParams& p, const std::function<double(double)>& sec_to_t, ImageF& initial,
 				 ImageF& strength, int threads) {
+	const int width = alpha.width, height = alpha.height;
 	initial = ImageF(width, height, kNever);
 	strength = ImageF(width, height, 0.0f);
 	const FractalNoise noise(p.seed);
@@ -22,11 +23,16 @@ void noise_seeds(int width, int height, const NoiseSeedParams& p, const std::fun
 			const double oy = j + 0.5 - height * 0.5 - p.offset_y;
 			for (int i = 0; i < width; i++) {
 				const double ox = i + 0.5 - width * 0.5 - p.offset_x;
-				const double n = noise.value01(ox * inv, oy * inv, z, p.complexity, p.contrast);
-				initial.at(i, j) = static_cast<float>(sec_to_t((1.0 - n) * p.duration));
-				strength.at(i, j) = static_cast<float>(n);
+				strength.at(i, j) = static_cast<float>(noise.value01(ox * inv, oy * inv, z, p.complexity, p.contrast));
 			}
 		}
+	});
+	float top = 0.0f;
+	for (size_t i = 0; i < alpha.pixels.size(); i++)
+		if (alpha.pixels[i] >= 0.5f) top = std::max(top, strength.pixels[i]);
+	parallel_for(height, threads, [&](int j0, int j1) {
+		for (size_t i = static_cast<size_t>(j0) * width; i < static_cast<size_t>(j1) * width; i++)
+			initial.pixels[i] = static_cast<float>(sec_to_t(std::max(static_cast<double>(top) - strength.pixels[i], 0.0) * p.duration));
 	});
 }
 
@@ -48,18 +54,21 @@ void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, Im
 	}
 }
 
-void value_seeds(const ImageF& value, double duration, double contrast_percent, bool invert,
+void value_seeds(const ImageF& value, const ImageF& alpha, double duration, double contrast_percent, bool invert,
 				 const std::function<double(double)>& sec_to_t, ImageF& initial, ImageF& strength) {
 	initial = ImageF(value.width, value.height, kNever);
 	strength = ImageF(value.width, value.height, 0.0f);
 	const double k = std::max(contrast_percent, 0.0) / 100.0;
+	float top = 0.0f;
 	for (size_t i = 0; i < value.pixels.size(); i++) {
+		if (alpha.pixels[i] < 0.5f) continue;
 		double v = std::clamp(static_cast<double>(value.pixels[i]), 0.0, 1.0);
 		if (invert) v = 1.0 - v;
-		v = std::clamp((v - 0.5) * k + 0.5, 0.0, 1.0);
-		initial.pixels[i] = static_cast<float>(sec_to_t((1.0 - v) * duration));
-		strength.pixels[i] = static_cast<float>(v);
+		strength.pixels[i] = static_cast<float>(std::clamp((v - 0.5) * k + 0.5, 0.0, 1.0));
+		top = std::max(top, strength.pixels[i]);
 	}
+	for (size_t i = 0; i < value.pixels.size(); i++)
+		if (alpha.pixels[i] >= 0.5f) initial.pixels[i] = static_cast<float>(sec_to_t((static_cast<double>(top) - strength.pixels[i]) * duration));
 }
 
 void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start) {

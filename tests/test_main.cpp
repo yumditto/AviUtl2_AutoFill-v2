@@ -333,9 +333,12 @@ TEST(noise_seeds_bright_starts_first) {
 	af2::NoiseSeedParams p;
 	p.duration = 2.0;
 	af2::ImageF init, strength;
-	af2::noise_seeds(64, 64, p, [](double sec) { return sec * 100.0; }, init, strength);
+	const af2::ImageF solid(64, 64, 1.0f);
+	af2::noise_seeds(solid, p, [](double sec) { return sec * 100.0; }, init, strength);
+	const float top = *std::max_element(strength.pixels.begin(), strength.pixels.end());
+	CHECK(*std::min_element(init.pixels.begin(), init.pixels.end()) == 0.0f);  // いちばん明るい所は0秒
 	for (size_t i = 0; i < init.pixels.size(); i++) {
-		const double expect = (1.0 - strength.pixels[i]) * 2.0 * 100.0;
+		const double expect = (static_cast<double>(top) - strength.pixels[i]) * 2.0 * 100.0;
 		if (std::fabs(init.pixels[i] - expect) > 1e-3) {
 			CHECK(false);
 			break;
@@ -345,7 +348,7 @@ TEST(noise_seeds_bright_starts_first) {
 	af2::NoiseSeedParams q = p;
 	q.offset_x = 5.0;
 	af2::ImageF init2, strength2;
-	af2::noise_seeds(64, 64, q, [](double sec) { return sec * 100.0; }, init2, strength2);
+	af2::noise_seeds(solid, q, [](double sec) { return sec * 100.0; }, init2, strength2);
 	CHECK(std::fabs(strength2.at(20, 10) - strength.at(15, 10)) < 1e-6f);
 }
 
@@ -720,10 +723,16 @@ TEST(value_and_edge_seeds) {
 	v.pixels = { 1.0f, 0.5f, 0.0f };
 	af2::ImageF init, st;
 	auto t_of = [](double sec) { return sec * 100.0; };
-	af2::value_seeds(v, 2.0, 100.0, false, t_of, init, st);
+	const af2::ImageF solid(v.width, v.height, 1.0f);
+	af2::value_seeds(v, solid, 2.0, 100.0, false, t_of, init, st);
 	CHECK(init.pixels[0] == 0.0f && std::abs(init.pixels[1] - 100.0f) < 1e-3f && std::abs(init.pixels[2] - 200.0f) < 1e-3f);
-	af2::value_seeds(v, 2.0, 100.0, true, t_of, init, st);
+	af2::value_seeds(v, solid, 2.0, 100.0, true, t_of, init, st);
 	CHECK(init.pixels[2] == 0.0f && std::abs(init.pixels[0] - 200.0f) < 1e-3f);
+	// いちばん明るい所が 0.5 でも、そこが0秒。透明な所は始点にしない
+	af2::ImageF gap = solid;
+	gap.pixels[0] = 0.0f;
+	af2::value_seeds(v, gap, 2.0, 100.0, false, t_of, init, st);
+	CHECK(init.pixels[0] == af2::kNever && init.pixels[1] == 0.0f && std::abs(init.pixels[2] - 100.0f) < 1e-3f);
 	// 辺・一方向（左から）：かたまり2つ（x 2〜4 と x 10〜12）。左のかたまりは0、右は線が届いたとき（8px後）
 	af2::ImageF a(16, 4, 0.0f);
 	for (int y = 0; y < 4; y++) {

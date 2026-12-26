@@ -1,6 +1,15 @@
-AutoFill2（仮名） v{version}
+ツタウ v{version}
 
-絵柄に沿って、始点から塗りが伸びていくアニメーションを作るフィルタです。
-開発中の版です。「フィルタ効果の追加」から「AutoFill2」を選んでください。
+ロゴ・文字・図形・イラストの絵柄に沿って、塗りが伸びていくアニメーションを作るフィルタ効果です。
+マスクもパスも要りません。オブジェクトに掛けるだけで動きます。
 
-https://github.com/yumditto/AviUtl2_AutoFill-v2
+■ 使い方
+・オブジェクトに「フィルタ効果の追加」から「ツタウ」を掛けて、再生してください。
+・「プリセット」で種類を選び、「適用」を押すと、見た目が変わります。
+・説明書：https://github.com/yumditto/AviUtl2_AutoFill-v2/blob/main/docs/manual.md
+
+■ 必要な物
+・AviUtl ExEdit2 v2.1.22 以降
+
+■ ライセンス
+・MIT License（Copyright (c) 2026 yumditto）。一緒に入る LICENSES.txt を見てください。

@@ -2,6 +2,9 @@
 
 #include <cstdarg>
 #include <cwchar>
+#include <iterator>
+
+#include "af2_version.h"
 
 namespace af2::log {
 
@@ -9,16 +12,22 @@ namespace {
 
 LOG_HANDLE* g_handle = nullptr;
 
-enum class Level { Info, Warn, Error };
+enum class Level { Info, Verbose, Warn, Error };
 
 void write(Level level, const wchar_t* format, va_list args) {
 	if (!g_handle) return;
-	wchar_t buffer[1024];
-	int n = std::vswprintf(buffer, 1024, format, args);
-	if (n < 0) buffer[1023] = L'\0';
+	constexpr size_t kSize = 1024;
+	constexpr wchar_t kPrefix[] = L"[" AF2_PRODUCT_TITLE L"] ";
+	constexpr size_t kPrefixLength = std::size(kPrefix) - 1;
+	wchar_t buffer[kSize];
+	std::wmemcpy(buffer, kPrefix, kPrefixLength + 1);
+	if (std::vswprintf(buffer + kPrefixLength, kSize - kPrefixLength, format, args) < 0) buffer[kSize - 1] = L'\0';
 	switch (level) {
 	case Level::Info:
 		if (g_handle->info) g_handle->info(g_handle, buffer);
+		break;
+	case Level::Verbose:
+		if (g_handle->verbose) g_handle->verbose(g_handle, buffer);
 		break;
 	case Level::Warn:
 		if (g_handle->warn) g_handle->warn(g_handle, buffer);
@@ -37,6 +46,13 @@ void info(const wchar_t* format, ...) {
 	va_list args;
 	va_start(args, format);
 	write(Level::Info, format, args);
+	va_end(args);
+}
+
+void verbose(const wchar_t* format, ...) {
+	va_list args;
+	va_start(args, format);
+	write(Level::Verbose, format, args);
 	va_end(args);
 }
 

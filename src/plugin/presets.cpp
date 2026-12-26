@@ -155,7 +155,7 @@ const Preset kPresets[] = {
 		[] { Fill f = color(0xffffff, 1.0, 100.0, 0.0); f.blend = kBlendSilhouette; return f; }() },
 	  {} },
 	{ L"退場：ばらばら", 2, 0.0,
-	  { original(), [] { Fill f = color(0xffffff, 1.0, 100.0, 0.0); f.displace = 12.0; f.displace_size = 20.0; f.keep_shape = false; f.blend = kBlendSilhouette; return f; }() },
+	  { original(), [] { Fill f = color(0xffffff, 1.0, 100.0, 0.0); f.displace = 12.0; f.displace_size = 20.0; f.blend = kBlendSilhouette; return f; }() },
 	  {} },
 	{ L"退場：網点で消える", 2, 0.0,
 	  { original(), [] { Fill f = color(0xffffff, 1.0, 100.0, 0.0); f.blend = kBlendSilhouette; return f; }() }, tip(kTipDots, 80.0, 10.0) },

@@ -86,7 +86,7 @@ bool read_input(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, std::vector
 					read_rgba(v, n, pixels, alpha);
 					if (!read_half(v, w, h, other) || other != alpha) {
 						g_trial.use = kRgba;
-						log::info(L"[AutoFill2] 読み戻し：HF64 では同じ値にならないので、今までの方法を使う");
+						log::verbose(L"読み戻し：HF64 では同じ値にならないので、今までの方法を使う");
 					}
 					return true;
 				}
@@ -116,7 +116,7 @@ bool read_input(FILTER_PROC_VIDEO* v, int w, int h, bool need_color, std::vector
 			g_trial.best[use] = std::min(g_trial.best[use], ms);
 			if (g_trial.count[kRgba] >= kRounds && g_trial.count[kHalf] >= kRounds) {
 				g_trial.use = g_trial.best[kHalf] < g_trial.best[kRgba] ? kHalf : kRgba;
-				log::info(L"[AutoFill2] 読み戻しの速さ（100万ピクセルあたり）：RGBA %.2f ms、HF64 %.2f ms → %ls を使う", g_trial.best[kRgba],
+				log::verbose(L"読み戻しの速さ（100万ピクセルあたり）：RGBA %.2f ms、HF64 %.2f ms → %ls を使う", g_trial.best[kRgba],
 						  g_trial.best[kHalf], g_trial.use == kHalf ? L"HF64" : L"RGBA");
 			}
 		}

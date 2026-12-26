@@ -3,9 +3,9 @@
 # ビルドとパッケージ作成：au2 release   （CI では .github/workflows/build.yml が実行する）
 
 [project]
-id = "AutoFill2"
-name = "AutoFill2"
-version = "0.13.0"
+id = "Tsutau"
+name = "ツタウ"
+version = "1.0.0"
 
 [build_group]
 cmake_debug = [
@@ -17,24 +17,29 @@ cmake_release = [
   "cmake --build build --config Release",
 ]
 
-[artifacts.autofill2_auf2]
-destination = "Plugin/AutoFill2/AutoFill2.auf2"
+[artifacts.plugin]
+destination = "Plugin/Tsutau/Tsutau.auf2"
 
-[artifacts.autofill2_auf2.profiles.debug]
+[artifacts.plugin.profiles.debug]
 build = { group = "cmake_debug" }
-source = "build/Debug/AutoFill2.dll"
+source = "build/Debug/Tsutau.dll"
 
-[artifacts.autofill2_auf2.profiles.release]
+[artifacts.plugin.profiles.release]
 build = { group = "cmake_release" }
-source = "build/Release/AutoFill2.dll"
+source = "build/Release/Tsutau.dll"
+
+# 著作権表示（MIT の条件）。プラグインと一緒に入れる
+[artifacts.licenses]
+source = "package/LICENSES.txt"
+destination = "Plugin/Tsutau/LICENSES.txt"
 
 [development]
 aviutl2_version = "latest"
 
 [release]
 package_template = "package/package.txt"
-package_id = "AutoFill2"
-package_name = "AutoFill2（仮）"
-package_information = "AutoFill2（仮） v{version}"
+package_id = "Tsutau"
+package_name = "ツタウ"
+package_information = "ツタウ v{version} By yumditto"
 uninstall_subfolder_file = true
-zip_name = "AutoFill2-v{version}"
+zip_name = "Tsutau-v{version}"
