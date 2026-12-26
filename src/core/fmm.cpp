@@ -8,6 +8,8 @@
 #include <functional>
 #include <utility>
 
+#include "core/trail.h"
+
 namespace af2 {
 
 namespace {
@@ -129,7 +131,8 @@ struct Axis {
 class Marcher {
 public:
 	static constexpr int kPad = 2;
-	Marcher(const ImageF& speed, ImageF& out) : w_(speed.width), h_(speed.height), W_(speed.width + 2 * kPad), out_(out) {
+	Marcher(const ImageF& speed, ImageF& out, const SpeedMotion* motion = nullptr)
+		: w_(speed.width), h_(speed.height), W_(speed.width + 2 * kPad), out_(out), motion_(motion) {
 		const size_t N = static_cast<size_t>(W_) * static_cast<size_t>(h_ + 2 * kPad);
 		known_.assign(N, kNever);
 		cells_.assign(N, Cell{ kNever, 0.0f });
@@ -204,7 +207,12 @@ private:
 	double solve(size_t p) const {
 		const Axis ax = axis(p, 1);
 		const Axis ay = axis(p, static_cast<size_t>(W_));
-		const double f = cells_[p].f;
+		double f = cells_[p].f;
+		if (motion_) {
+			// 動く速度マップ：先端がここへ来る時（確定した隣の T）の値を使う
+			const double from = std::min(ax.valid ? ax.first : kNever, ay.valid ? ay.first : kNever);
+			f *= motion_->factor(static_cast<int>(p % static_cast<size_t>(W_)) - kPad, static_cast<int>(p / static_cast<size_t>(W_)) - kPad, static_cast<float>(from));
+		}
 		const double rhs = 1.0 / (f * f);
 		// Σ alpha (t - beta)^2 = rhs を解く。上流条件（t ≧ beta）を満たさなければ軸を減らす
 		auto two = [&](const Axis& a, const Axis& b, double& t) {
@@ -238,6 +246,7 @@ private:
 	std::vector<float> known_;	// 確定した T（まだの所は kNever）
 	std::vector<Cell> cells_;
 	FrontQueue queue_;
+	const SpeedMotion* motion_;
 };
 
 FmmStats stats_of(const ImageF& out) {
@@ -254,12 +263,12 @@ FmmStats stats_of(const ImageF& out) {
 } // namespace
 
 FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial,
-					   const Image<int32_t>* part) {
+					   const Image<int32_t>* part, const SpeedMotion* motion) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
 	if (w <= 0 || h <= 0) return FmmStats{};
-	Marcher m(speed, out);
+	Marcher m(speed, out, motion);
 	const auto& F = speed.pixels;
 
 	// 始点：半径＋1px の中は、中心からの距離で直接決めて候補にする。
@@ -277,7 +286,14 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 				if (part && s.part >= 0 && part->pixels[out.index(x, y)] != s.part) continue;
 				const float f = F[out.index(x, y)];
 				if (!(f > 0.0f)) continue;
-				m.candidate(m.at(x, y), static_cast<float>(s.t0 + std::max(0.0, d - s.radius) / f));
+				double t = s.t0 + std::max(0.0, d - s.radius) / f;
+				if (s.swept && d <= s.radius) {
+					// 前の円の縁から今の円の縁までの、どこにいるか
+					const double before = std::hypot(x + 0.5 - s.px, y + 0.5 - s.py) - s.pr;
+					if (before <= 0.0) continue;  // 前の円の中（もう置いてある）
+					t = s.pt + (s.t0 - s.pt) * before / (before + (s.radius - d));
+				}
+				m.candidate(m.at(x, y), static_cast<float>(t));
 			}
 		}
 	}
@@ -296,12 +312,12 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 	return stats_of(out);
 }
 
-FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out) {
+FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
 	if (w <= 0 || h <= 0 || known.width != w || known.height != h) return FmmStats{};
-	Marcher m(speed, out);
+	Marcher m(speed, out, motion);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++)
 			if (known.pixels[known.index(x, y)] != kNever) m.freeze(m.at(x, y), known.pixels[known.index(x, y)]);

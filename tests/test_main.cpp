@@ -1,5 +1,6 @@
 // core の単体テスト（外部ライブラリなし）
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,10 +12,12 @@
 #include <vector>
 
 #include "core/float_pack.h"
+#include "core/grains.h"
 #include "core/hash.h"
 #include "core/arrival.h"
 #include "core/char_order.h"
 #include "core/color_channel.h"
+#include "core/digest.h"
 #include "core/bridge.h"
 #include "core/distance.h"
 #include "core/ease.h"
@@ -31,8 +34,12 @@
 #include "core/progress_timeline.h"
 #include "core/resample.h"
 #include "core/seeds.h"
+#include "core/shards.h"
 #include "core/speed_map.h"
 #include "core/speed_table.h"
+#include "core/strokes.h"
+#include "core/tiles.h"
+#include "core/trail.h"
 
 namespace {
 
@@ -1495,6 +1502,428 @@ TEST(pipeline_parts) {
 		}
 	}
 }
+
+// S15：重ねる順の入れ替え
+TEST(moved_order_swaps_and_stops) {
+	using V = std::vector<int>;
+	CHECK((af2::moved_order(V{ 1, 2, 3 }, 0, 1) == V{ 2, 1, 3 }));
+	CHECK((af2::moved_order(V{ 1, 2, 3 }, 2, 1) == V{ 1, 2, 3 }));	 // いちばん上
+	CHECK((af2::moved_order(V{ 1, 2, 3 }, 0, -1) == V{ 1, 2, 3 }));	 // いちばん下
+	CHECK((af2::moved_order(V{ 1, 1, 1 }, 2, -1) == V{ 1, 3, 2 }));	 // 同じ値は番号の順。1から振り直す
+	CHECK((af2::moved_order(V{ 5, 3, 9 }, 1, 1) == V{ 1, 2, 3 }));
+}
+
+// S15：動く点の跡。通った時刻から広がり、点が離れても戻らない
+TEST(trail_keeps_painted_area) {
+	af2::Trail frames;
+	for (int f = 0; f < 5; f++) frames.push_back(af2::TrailPoint{ 10.0 + 20.0 * f, 10.0, 0.0, 40.0 * f, 0.0 });
+	const af2::Trail track = af2::connect_trail(frames);
+	CHECK(track.size() == 81 && track.front().x == 10.0 && track.back().x == 90.0);
+	for (size_t i = 1; i < track.size(); i++) CHECK(std::hypot(track[i].x - track[i - 1].x, track[i].y - track[i - 1].y) <= 1.001 && track[i].t >= track[i - 1].t);
+	CHECK(af2::connect_trail(frames, 10).size() <= 16);	 // 数の上限（フレームの点は残す）
+	CHECK(af2::connect_trail({ frames[0], frames[0], frames[0] }).size() == 1);	 // 止まっている間は1つ
+
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(100, 40, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.trails.push_back(track);
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 2);
+	auto t = [&](int x, int y) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(y) * 100 + static_cast<size_t>(x)); };
+	// 先端の速さ1より点（20px / 40）が遅いので、点が着く前に先端が着く
+	CHECK(std::abs(t(10, 10) - 0.0f) < 1.5f && std::abs(t(50, 10) - 40.0f) < 2.0f && std::abs(t(10, 35) - 25.0f) < 2.0f);
+	// 点が速いとき（20px / 5）は、通った時刻に始まる
+	for (auto& q : in.trails[0]) q.t /= 8.0;
+	af2::compute_arrival(in, field, out, 2);
+	CHECK(std::abs(t(50, 10) - 10.0f) < 1.5f && std::abs(t(89, 10) - 19.75f) < 1.5f);
+	// 半径のある点：円が通り過ぎた時刻が、ピクセルごとになめらかに入る。先端の速さ（B）は点の速さになる
+	for (auto& q : in.trails[0]) q.radius = 6.0;
+	af2::compute_arrival(in, field, out, 2);
+	for (int x = 30; x < 80; x++) {
+		CHECK(std::abs(t(x, 10) - static_cast<float>((x + 0.5 - 16.0) / 4.0)) < 0.05f);
+		CHECK(std::abs(af2::half_to_float(out.packed.data[(10 * 100 + static_cast<size_t>(x)) * 4 + 2]) - 4.0f) < 0.1f);
+	}
+}
+
+// S15：時刻が進まない間の動き。始まる前に動いた分は数えない。途中なら、次に進んだ時に塗る
+TEST(trail_waits_while_time_stops) {
+	af2::Trail frames;
+	for (int f = 0; f < 4; f++) frames.push_back(af2::TrailPoint{ 20.0 + 5.0 * f, 10.0, 3.0, 0.0, 0.0 });	 // 始まる前
+	for (int f = 0; f < 3; f++) frames.push_back(af2::TrailPoint{ 40.0 + 10.0 * f, 10.0, 3.0, 5.0, 0.0 });	 // t = 5 のまま
+	frames.push_back(af2::TrailPoint{ 70.0, 10.0, 3.0, 10.0, 0.0 });
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(100, 20, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.trails.push_back(af2::connect_trail(frames));
+	CHECK(in.trails[0].front().x == 35.0);
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 1);
+	auto t = [&](int x) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(1000 + x)); };
+	CHECK(t(20) > 10.0f && t(35) < 0.01f);			 // 始まる前に通った所は、始点ではない
+	CHECK(t(55) > 5.4f && t(55) <= 6.1f);			 // 止まっている間は塗られず、進んだらすぐ塗られる
+	CHECK(t(70) > 6.0f && t(70) <= 10.0f);
+}
+
+// S15：割合で持つ時刻は、100%の t と合うまで解く。100%の t = T の最大 + ぼかしなど
+TEST(trail_ratio_finds_full) {
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(120, 30, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.trail_ratio = true;
+	in.trail_soft = 3.0;
+	af2::Trail frames;
+	for (int f = 0; f <= 20; f++) frames.push_back(af2::TrailPoint{ 6.0 * f, 15.0, 0.0, 0.0, f / 20.0 });
+	in.trails.push_back(af2::connect_trail(frames));
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 2);
+	CHECK(out.full.size() == 1);
+	const double full = out.full.empty() ? 0.0 : out.full[0];
+	CHECK(std::abs(full - (out.visible.t_max + 3.0)) < full * 0.004 + 0.1);
+	// 動かない点だけなら、普通に解いた物と同じ
+	in.trails[0].resize(1);
+	af2::compute_arrival(in, field, out, 2);
+	af2::ArrivalInput plain = in;
+	plain.trails.clear();
+	plain.trail_ratio = false;
+	plain.points.push_back(af2::Source{ 0.0, 15.0, 0.0, 0.0 });
+	af2::ArrivalOutput want;
+	af2::compute_arrival(plain, field, want, 2);
+	CHECK(out.packed.data == want.packed.data);
+}
+
+// S15：乱流ノイズが動くとき。止まっている模様なら、普通の速度マップと同じ結果になる
+TEST(speed_motion_matches_fixed_map) {
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(90, 60, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 5.0, 30.0, 1.0, 0.0 });
+	in.map_turbulence = true;
+	in.map_influence = 100.0;
+	in.turbulence.scale = 60.0;
+	in.turbulence.complexity = 2;
+	af2::ArrivalField field;
+	af2::ArrivalOutput fixed, moving;
+	af2::compute_arrival(in, field, fixed, 2);
+	for (double at : { 0.0, 100.0, 400.0 }) {
+		af2::TurbulenceFrame q;
+		q.t = at;
+		q.params = in.turbulence;
+		in.turbulence_frames.push_back(q);
+	}
+	af2::ArrivalField field2;
+	af2::compute_arrival(in, field2, moving, 2);
+	double worst = 0.0;
+	for (size_t i = 0; i < 90 * 60; i++) worst = std::max(worst, static_cast<double>(std::abs(af2::unpack_arrival_t(fixed.packed, i) - af2::unpack_arrival_t(moving.packed, i))));
+	CHECK(fixed.visible.t_max > 100.0f && worst < fixed.visible.t_max * 0.04);	// 粗い格子で持つ分の差だけ
+	// 大きい画像で細かい模様でも、持つ量には上限がある
+	std::vector<af2::TurbulenceFrame> many(40);
+	for (size_t i = 0; i < many.size(); i++) {
+		many[i].t = static_cast<double>(i);
+		many[i].params.scale = 2.0;
+		many[i].params.complexity = 1;
+	}
+	CHECK(af2::SpeedMotion(1500, 1000, many, 100.0, 4).bytes() < size_t{ 260 } << 20);
+}
+
+// S15：手描き。形の中は全部が線の順の T になり、T の範囲は変わらない
+TEST(hand_strokes_cover_shape) {
+	const int w = 120, h = 60;
+	af2::ImageF alpha(w, h, 0.0f), t(w, h, af2::kNever), speed(w, h, 1.0f);
+	for (int y = 5; y < 55; y++)
+		for (int x = 5; x < 115; x++) {
+			alpha.at(x, y) = 1.0f;
+			t.at(x, y) = static_cast<float>(x - 5);
+		}
+	af2::StrokeParams p;
+	p.width = 10.0;
+	p.gap = 0.5;
+	af2::StrokeInk ink;
+	const af2::ImageF before = t;
+	af2::hand_strokes(alpha, af2::ImageF(), nullptr, 1, p, t, speed, ink, 2);
+	float lo = 1e9f, hi = 0.0f, thin = 1.0f;
+	for (int y = 5; y < 55; y++)
+		for (int x = 5; x < 115; x++) {
+			lo = std::min(lo, t.at(x, y));
+			hi = std::max(hi, t.at(x, y));
+			thin = std::min(thin, ink.last.at(x, y));
+			CHECK(ink.last.at(x, y) >= ink.first.at(x, y));
+		}
+	CHECK(lo >= 0.0f && lo < 1.0f && hi <= 109.01f && hi > 100.0f);
+	CHECK(thin > 0.3f);	 // 間隔が太さの半分なら、すき間は残らない
+	CHECK(t.at(0, 0) == af2::kNever && ink.first.at(0, 0) == 1.0f);
+	// 間隔を広げると、すき間（濃さ0）ができる
+	p.gap = 2.0;
+	t = before;
+	af2::hand_strokes(alpha, af2::ImageF(), nullptr, 1, p, t, speed, ink, 2);
+	int gaps = 0;
+	for (float v : ink.last.pixels) gaps += v <= 0.0f;
+	CHECK(gaps > 1000 && gaps < 4500);
+	// スレッドの数で変わらない
+	af2::ImageF t1 = before, s1(w, h, 1.0f), t3 = before, s3(w, h, 1.0f);
+	af2::StrokeInk i1, i3;
+	p.rough = p.grain = 0.5;
+	af2::hand_strokes(alpha, af2::ImageF(), nullptr, 1, p, t1, s1, i1, 1);
+	af2::hand_strokes(alpha, af2::ImageF(), nullptr, 1, p, t3, s3, i3, 3);
+	CHECK(t1.pixels == t3.pixels && i1.first.pixels == i3.first.pixels && i1.last.pixels == i3.last.pixels);
+}
+
+// S15：かけら。1つのかけらの中は同じ T になり、時間がたつと全部落ち着く
+TEST(shards_split_and_settle) {
+	const int w = 100, h = 80;
+	for (int shape = 0; shape < 4; shape++) {
+		af2::ImageF alpha(w, h, 1.0f), t(w, h), speed(w, h, 0.5f);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) t.at(x, y) = static_cast<float>(x);
+		af2::ShardParams p;
+		p.size = 20.0;
+		p.shape = static_cast<af2::ShardShape>(shape);
+		p.width = 30.0;
+		af2::ShardMap map;
+		af2::split_shards(alpha, nullptr, p, t, speed, map, 2);
+		const double area = shape == 3 ? 173.0 : shape == 1 ? 346.0 : 400.0;
+		CHECK(map.shards.size() > w * h / area * 0.8 && map.shards.size() < w * h / area * 2.2);
+		std::vector<int> count(map.shards.size(), 0);
+		for (size_t i = 0; i < t.pixels.size(); i++) {
+			const int id = static_cast<int>(af2::half_to_float(map.id[i * 4]) * 1024.0f + af2::half_to_float(map.id[i * 4 + 1]));
+			CHECK(id >= 1 && id <= static_cast<int>(map.shards.size()));
+			if (id < 1 || id > static_cast<int>(map.shards.size())) break;
+			count[static_cast<size_t>(id - 1)]++;
+			CHECK(t.pixels[i] == map.shards[static_cast<size_t>(id - 1)].t && speed.pixels[i] == 1.0f);
+		}
+		af2::ShardPose pose;
+		pose.fly = shape % 2 == 1;
+		pose.distance = 40.0;
+		pose.width = 30.0;
+		af2::ShardFrame frame;
+		af2::pose_shards(map, { 0.0 }, pose, frame);
+		CHECK(!frame.settled && frame.moving == 0);
+		af2::pose_shards(map, { 50.0 }, pose, frame);
+		CHECK(!frame.settled && frame.moving > 0);
+		af2::pose_shards(map, { 130.0 }, pose, frame);
+		CHECK(frame.settled && frame.moving == 0);
+	}
+	// 細かすぎる大きさは、描ける数に収まるまで広げる
+	af2::ImageF alpha(400, 300, 1.0f), t(400, 300, 5.0f), speed(400, 300, 1.0f);
+	af2::ShardParams p;
+	p.size = 1.0;
+	af2::ShardMap map;
+	af2::split_shards(alpha, nullptr, p, t, speed, map, 2);
+	CHECK(map.shards.size() < 400 * 300 / 25 * 1.1);
+	af2::ShardFrame frame;
+	af2::ShardPose pose;
+	pose.width = 10.0;
+	af2::pose_shards(map, { 10.0 }, pose, frame);
+	float most = 0.0f;
+	for (size_t i = 0; i < frame.tiles.tiles.size(); i += 4) most = std::max(most, af2::half_to_float(frame.tiles.tiles[i + 2]));
+	CHECK(most < 96.0f);
+}
+
+// S15：かけらが画像の外へ出る量は、余白（shard_reach）に収まる
+TEST(shards_stay_in_margin) {
+	const int w = 160, h = 110;
+	for (int shape = 0; shape < 4; shape++) {
+		for (double size : { 1.0, 12.0, 45.0, 90.0 }) {
+			for (int fly = 0; fly < 2; fly++) {
+				af2::ImageF alpha(w, h, 1.0f), t(w, h, 5.0f), speed(w, h, 1.0f);
+				af2::ShardParams p;
+				p.size = size;
+				p.shape = static_cast<af2::ShardShape>(shape);
+				p.width = 30.0;
+				p.seed = static_cast<uint32_t>(size);
+				af2::ShardMap map;
+				af2::split_shards(alpha, nullptr, p, t, speed, map, 2);
+				af2::ShardPose pose;
+				pose.fly = fly == 1;
+				pose.distance = 7.0;
+				pose.spin_deg = 180.0;
+				pose.width = 30.0;
+				double out = 0.0;
+				for (double now : { 5.1, 7.0, 9.0, 12.0, 20.0 }) {
+					af2::ShardFrame frame;
+					af2::pose_shards(map, { now }, pose, frame);
+					std::vector<std::array<double, 6>> m(map.shards.size() + 1);	// cos, sin, 倍率, ずれ, 動いているか
+					for (int k = 0; k < frame.moving; k++) {
+						const uint16_t* q = &frame.move[static_cast<size_t>(k) * 4];
+						const size_t id = static_cast<size_t>(af2::half_to_float(q[0]) * 1024.0f + af2::half_to_float(q[1]));
+						const uint16_t* c = &frame.cells[id * 8];
+						m[id] = { af2::half_to_float(c[1]), af2::half_to_float(c[2]), af2::half_to_float(c[3]), af2::half_to_float(q[2]), af2::half_to_float(q[3]), 1.0 };
+					}
+					for (int y = 0; y < h; y++) {
+						for (int x = 0; x < w; x++) {
+							const uint16_t* q = &map.id[(static_cast<size_t>(y) * w + x) * 4];
+							const size_t id = static_cast<size_t>(af2::half_to_float(q[0]) * 1024.0f + af2::half_to_float(q[1]));
+							if (m[id][5] == 0.0) continue;
+							const auto& s = map.shards[id - 1];
+							const double dx = (x + 0.5 - s.x) * m[id][2], dy = (y + 0.5 - s.y) * m[id][2];
+							for (double sign : { -1.0, 1.0 }) {
+								const double qx = s.x + m[id][3] + dx * m[id][0] - sign * dy * m[id][1], qy = s.y + m[id][4] + sign * dx * m[id][1] + dy * m[id][0];
+								out = std::max({ out, -qx, qx - w, -qy, qy - h });
+							}
+						}
+					}
+				}
+				const double reach = af2::shard_reach(p, pose, w, h);
+				CHECK(out + 0.5 <= reach);
+				if (out + 0.5 > reach) std::printf("  shape %d size %.0f fly %d: %.1f > %.1f\n", shape, size, fly, out, reach);
+			}
+		}
+	}
+}
+
+// S15：全体が半透明の画像でも、離れた形・ドット絵の角・離れた橋で止まらない
+TEST(faint_corner_and_loose_bridge) {
+	const int w = 60, h = 40;
+	auto box = [&](af2::ImageF& a, int x0, int y0, int x1, int y1) {
+		for (int y = y0; y < y1; y++)
+			for (int x = x0; x < x1; x++) a.at(x, y) = 1.0f;
+	};
+	auto solve = [&](const af2::ArrivalInput& in) {
+		af2::ArrivalField f;
+		af2::ArrivalOutput out;
+		af2::compute_arrival(in, f, out, 2);
+		return out;
+	};
+	auto t_at = [&](const af2::ArrivalOutput& o, int x, int y) { return af2::unpack_arrival_t(o.packed, static_cast<size_t>(y) * w + x); };
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	in.border = 1.0;
+	in.bridge_auto = true;
+	in.bridge_max_distance = 100.0;
+	in.bridge_thickness = 3.0;
+	in.points = { af2::Source{ 10.0, 20.0, 1.0, 0.0 } };
+	// 角だけで触れた2つの形（片方の点から、もう片方も塗られる）
+	box(in.alpha, 5, 5, 25, 25);
+	box(in.alpha, 25, 25, 50, 35);
+	af2::ArrivalOutput o = solve(in);
+	CHECK(t_at(o, 45, 30) != af2::kNever && t_at(o, 45, 30) > 30.0f);
+	// 逆向きの角
+	af2::ArrivalInput flip = in;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) flip.alpha.at(x, y) = in.alpha.at(w - 1 - x, y);
+	flip.points = { af2::Source{ 50.0, 20.0, 1.0, 0.0 } };
+	CHECK(t_at(solve(flip), 14, 30) != af2::kNever);
+	// 線画の線が形を分けている角には、橋を置かない
+	af2::ImageF bridge(w, h, 0.0f), wall(w, h, 0.0f);
+	af2::bridge_corners(in.alpha, af2::ImageF(), bridge);
+	CHECK(bridge.at(25, 24) == 1.0f && bridge.at(24, 25) == 1.0f);
+	bridge = af2::ImageF(w, h, 0.0f);
+	wall.at(25, 24) = 1.0f;
+	af2::bridge_corners(in.alpha, wall, bridge);
+	CHECK(bridge.at(25, 24) == 0.0f && bridge.at(24, 25) == 0.0f);
+	// 橋が別の点に角で触れるとき（ジグザグの点）も、全部つながる
+	af2::ArrivalInput dots = in;
+	dots.alpha = af2::ImageF(w, h, 0.0f);
+	dots.split_parts = true;
+	dots.source = af2::SourceKind::Edge;
+	for (int k = 0; k < 6; k++) dots.alpha.at(10 + (k % 2) * 2 + k / 2, 10 + k) = dots.alpha.at(11, 11) = 1.0f;
+	const af2::ArrivalOutput z = solve(dots);
+	for (size_t i = 0; i < dots.alpha.pixels.size(); i++)
+		if (dots.alpha.pixels[i] > 0.0f) CHECK(af2::unpack_arrival_t(z.packed, i) != af2::kNever);
+	// 半透明の画像（割った数を渡す）：境界の強さ100%では、速さは元のアルファのまま
+	af2::ArrivalInput faint = in;
+	faint.alpha_peak = 0.4;
+	const af2::ArrivalOutput q = solve(faint);
+	CHECK(q.packed.scale > 0.0f && std::abs(t_at(q, 20, 20) / t_at(o, 20, 20) - 1.0f / 0.4f) < 0.05f);
+	CHECK(t_at(q, 45, 30) != af2::kNever);
+	// 形に触れていない橋には、点を動かさない
+	af2::ArrivalInput loose = in;
+	loose.points = { af2::Source{ 55.0, 2.0, 1.0, 0.0 } };
+	loose.bridge_lines = { af2::Segment{ 54.0, 3.0, 58.0, 3.0 }, af2::Segment{ 40.0, 30.0, 58.0, 12.0 } };
+	const af2::ArrivalOutput l = solve(loose);
+	CHECK(t_at(l, 10, 10) != af2::kNever && t_at(l, 45, 30) != af2::kNever);
+	af2::ImageF lines(w, h, 0.0f);
+	af2::draw_segments(loose.bridge_lines, 3.0, lines);
+	af2::drop_loose_bridge(in.alpha, lines);
+	CHECK(lines.at(56, 3) == 0.0f && lines.at(54, 16) > 0.5f);	// 形につながる線は、外側も残る
+}
+
+// S15：タイルの表。物がかかるタイル全部に、番号の順で並ぶ
+TEST(tiles_list_every_box) {
+	af2::TileTable t;
+	af2::build_tiles({ { 0, 0, 40, 10 }, { 30, 30, 34, 34 }, { -50, -50, -10, -10 }, { 95, 60, 200, 70 } }, 100, 70, 8, t);
+	CHECK(t.width == 4 && t.height == 3 && t.count == 2 + 4 + 2 + 2);
+	auto items = [&](int x, int y) {
+		std::vector<int> o;
+		const uint16_t* p = &t.tiles[static_cast<size_t>(y * t.width + x) * 4];
+		const int from = static_cast<int>(af2::half_to_float(p[0]) * 1024.0f + af2::half_to_float(p[1])), n = static_cast<int>(af2::half_to_float(p[2]));
+		for (int k = from; k < from + n; k++) o.push_back(static_cast<int>(af2::half_to_float(t.list[static_cast<size_t>(k) * 4]) * 1024.0f + af2::half_to_float(t.list[static_cast<size_t>(k) * 4 + 1])));
+		return o;
+	};
+	CHECK((items(0, 0) == std::vector<int>{ 0, 1 }) && (items(1, 1) == std::vector<int>{ 1 }) && (items(3, 2) == std::vector<int>{ 3 }) && items(2, 0).empty());
+	// 多すぎるときは、番号の大きい方（上に描く方）を残す
+	af2::build_tiles(std::vector<af2::TileBox>(10, af2::TileBox{ 1, 1, 5, 5 }), 32, 32, 3, t);
+	CHECK((items(0, 0) == std::vector<int>{ 7, 8, 9 }));
+	// 大きい数と小さい数に分けた位置は、正確に戻る
+	for (double v : { 0.0, 63.99, 64.0, 4095.5, -3.25 }) {
+		uint16_t q[2];
+		af2::put_split(q, v, 64.0);
+		CHECK(std::abs(af2::half_to_float(q[0]) * 64.0 + af2::half_to_float(q[1]) - v) < 0.04);
+	}
+}
+
+// S15：粒。形の中から出て、寿命で消え、余白の中に収まる
+TEST(grains_fly_and_fade) {
+	const int w = 80, h = 60;
+	std::vector<uint8_t> alpha(static_cast<size_t>(w) * h, 0);
+	for (int y = 10; y < 50; y++)
+		for (int x = 10; x < 70; x++) alpha[static_cast<size_t>(y * w + x)] = 255;
+	auto t_of = [&](size_t i) { return static_cast<float>(i % static_cast<size_t>(w)); };
+	for (int kind = 0; kind < 3; kind++) {
+		af2::GrainParams p;
+		p.amount = 1.0;
+		p.kind = static_cast<af2::GrainKind>(kind);
+		p.size = 6.0;
+		std::vector<af2::GrainSite> sites;
+		af2::grain_sites(alpha.data(), w, h, t_of, [](size_t) { return 0; }, p, sites);
+		CHECK(sites.size() > 20);
+		for (size_t i = 0; i < sites.size(); i++) {
+			CHECK(sites[i].x >= 10.0f && sites[i].x < 70.0f && sites[i].y >= 10.0f && sites[i].y < 50.0f && sites[i].dx > 0.9f);	// 右へ進む先端
+			if (i > 0) CHECK(sites[i].t >= sites[i - 1].t);
+		}
+		const double reach = af2::grain_reach(p);
+		for (double age : { 0.0, 0.1, 0.4, 0.79, 0.81 }) {
+			std::vector<af2::GrainLive> live;
+			for (size_t i = 0; i < sites.size(); i++) live.push_back(af2::GrainLive{ static_cast<int>(i), age });
+			af2::GrainFrame frame;
+			af2::pose_grains(sites, live, p, w, h, frame);
+			if (age > 0.8) CHECK(frame.count == 0);
+			if (age == 0.1) CHECK(frame.count > static_cast<int>(sites.size()) / 2);
+			for (int k = 0; k < frame.count; k++) {
+				const uint16_t* q = &frame.data[static_cast<size_t>(k) * 16];
+				const double x = af2::half_to_float(q[0]) * 64.0 + af2::half_to_float(q[1]), y = af2::half_to_float(q[2]) * 64.0 + af2::half_to_float(q[3]);
+				const double from_x = af2::half_to_float(q[8]) * 64.0 + af2::half_to_float(q[9]), from_y = af2::half_to_float(q[10]) * 64.0 + af2::half_to_float(q[11]);
+				const double length = std::hypot(af2::half_to_float(q[4]), af2::half_to_float(q[5]));
+				CHECK(std::hypot(x - from_x, y - from_y) + length <= reach);
+			}
+		}
+	}
+}
+
+// S15：入力の画像の要約は、1ピクセルの違いも見つける
+TEST(digest_finds_changes) {
+	const int w = 50, h = 35;
+	std::vector<uint16_t> image(static_cast<size_t>(w) * h * 4);
+	for (size_t i = 0; i < image.size(); i++) image[i] = af2::float_to_half(static_cast<float>((i * 7919) % 256) / 255.0f);
+	std::vector<uint16_t> a, b, c;
+	af2::digest_image(image.data(), w, h, false, a);
+	CHECK(a.size() == 4u * 3u * 4u);
+	for (size_t i = 0; i < static_cast<size_t>(w) * h; i += 13) {
+		std::vector<uint16_t> other = image;
+		other[i * 4 + 1] = af2::float_to_half(0.001f);	 // 色だけ
+		af2::digest_image(other.data(), w, h, false, b);
+		CHECK(a == b);
+		af2::digest_image(image.data(), w, h, true, b);
+		af2::digest_image(other.data(), w, h, true, c);
+		CHECK(b != c || image[i * 4 + 1] == 0);
+		other[i * 4 + 3] = af2::float_to_half(af2::half_to_float(image[i * 4 + 3]) > 0.5f ? 0.25f : 0.75f);
+		af2::digest_image(other.data(), w, h, false, b);
+		CHECK(a != b);
+	}
+}
+
 
 int main() {
 	for (auto& t : registry()) {

@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <numeric>
 #include <unordered_map>
+#include <utility>
 
+#include "core/arrival.h"
 #include "core/distance.h"
 
 namespace af2 {
@@ -199,6 +201,75 @@ void place_centered(int width, int height, const ImageF& value, ImageF& out) {
 void add_bridge(ImageF& alpha, const ImageF& bridge) {
 	if (bridge.empty()) return;
 	for (size_t i = 0; i < alpha.pixels.size() && i < bridge.pixels.size(); i++) alpha.pixels[i] = std::max(alpha.pixels[i], bridge.pixels[i]);
+}
+
+void bridge_corners(const ImageF& shape, const ImageF& wall, ImageF& bridge) {
+	const int w = shape.width, h = shape.height;
+	auto solid = [&](size_t i) { return shape.pixels[i] >= 0.5f || bridge.pixels[i] >= 0.5f; };
+	auto shut = [&](size_t i) { return shape.pixels[i] < kMinCover && bridge.pixels[i] < kMinCover; };
+	std::vector<std::pair<int, int>> next;
+	// (x, y) を左上とする 2×2。斜めの2つが形で、ほかの2つがどちらも通れなければ、その2つに橋を置く
+	auto visit = [&](int x, int y) {
+		const size_t a = shape.index(x, y), b = a + 1, c = a + static_cast<size_t>(w), d = c + 1;
+		const bool down = solid(a) && solid(d) && shut(b) && shut(c), up = solid(b) && solid(c) && shut(a) && shut(d);
+		if (!down && !up) return;
+		const size_t p = down ? b : a, q = down ? c : d;
+		if (!wall.empty() && (wall.pixels[p] >= 0.5f || wall.pixels[q] >= 0.5f)) return;
+		bridge.pixels[p] = bridge.pixels[q] = 1.0f;
+		// 置いた橋が、まわりの別の形に角で触れることもある
+		for (int j = std::max(y - 1, 0); j <= std::min(y + 1, h - 2); j++)
+			for (int i = std::max(x - 1, 0); i <= std::min(x + 1, w - 2); i++) next.emplace_back(i, j);
+	};
+	for (int y = 0; y + 1 < h; y++) {
+		for (int x = 0; x + 1 < w; x++) {
+			visit(x, y);
+			while (!next.empty()) {
+				const auto [i, j] = next.back();
+				next.pop_back();
+				visit(i, j);
+			}
+		}
+	}
+}
+
+void drop_loose_bridge(const ImageF& shape, ImageF& bridge) {
+	const int w = shape.width, h = shape.height;
+	auto open = [&](size_t i) { return shape.pixels[i] >= kMinCover || bridge.pixels[i] >= kMinCover; };
+	std::vector<uint8_t> seen(shape.pixels.size(), 0);
+	std::vector<size_t> next;
+	for (size_t i = 0; i < shape.pixels.size(); i++) {
+		if (shape.pixels[i] < 0.5f) continue;
+		seen[i] = 1;
+		if (bridge.pixels[i] >= kMinCover) next.push_back(i);
+	}
+	// 形に重なる橋と、形の隣の橋から広げる
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			const size_t i = shape.index(x, y);
+			if (seen[i] || !open(i)) continue;
+			if ((x > 0 && shape.pixels[i - 1] >= 0.5f) || (x + 1 < w && shape.pixels[i + 1] >= 0.5f) || (y > 0 && shape.at(x, y - 1) >= 0.5f) ||
+				(y + 1 < h && shape.at(x, y + 1) >= 0.5f)) {
+				seen[i] = 1;
+				next.push_back(i);
+			}
+		}
+	}
+	while (!next.empty()) {
+		const size_t i = next.back();
+		next.pop_back();
+		const int x = static_cast<int>(i % static_cast<size_t>(w)), y = static_cast<int>(i / static_cast<size_t>(w));
+		auto visit = [&](size_t j) {
+			if (seen[j] || !open(j)) return;
+			seen[j] = 1;
+			next.push_back(j);
+		};
+		if (x > 0) visit(i - 1);
+		if (x + 1 < w) visit(i + 1);
+		if (y > 0) visit(i - static_cast<size_t>(w));
+		if (y + 1 < h) visit(i + static_cast<size_t>(w));
+	}
+	for (size_t i = 0; i < seen.size(); i++)
+		if (!seen[i]) bridge.pixels[i] = 0.0f;
 }
 
 } // namespace af2

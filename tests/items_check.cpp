@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "plugin/items.h"
+#include "plugin/presets.h"
 
 namespace {
 
@@ -138,11 +139,26 @@ int main() {
 	}
 	if (ui.light_amount->value != 0.0) fail("先端の光の初期は「なし」");
 	if (ui.gloss_clear->value != 0.0 || ui.gloss_refract->value != 0.0) fail("液体の透明度と屈折の初期は0");
+	// プリセットが書かない物に戻す値（Look の初期値）は、項目の初期値と同じ
+	const af2::presets::Look look;
+#define SAME(name) \
+	if (static_cast<double>(ui.name->value) != static_cast<double>(look.name)) fail("Look の初期値と項目の初期値：" #name)
+	SAME(wobble_amount); SAME(wobble_size); SAME(wobble_speed); SAME(tip_width); SAME(tip_size); SAME(tip_angle); SAME(tip_pattern);
+	SAME(outline_first); SAME(outline_width); SAME(outline_inner); SAME(loop); SAME(loop_period); SAME(line_width); SAME(line_glow); SAME(line_opacity);
+	SAME(warp_amount); SAME(warp_width); SAME(warp_size); SAME(warp_speed); SAME(water_amount); SAME(water_bleed); SAME(water_pool); SAME(water_mottle);
+	SAME(water_size); SAME(gloss_amount); SAME(gloss_round); SAME(gloss_angle); SAME(gloss_shine); SAME(gloss_clear); SAME(gloss_refract);
+	SAME(light_amount); SAME(light_width); SAME(light_tail); SAME(light_spread); SAME(light_spill); SAME(light_front); SAME(light_tint); SAME(light_spark);
+	SAME(light_spark_size); SAME(light_spark_speed); SAME(light_streak); SAME(light_streak_length); SAME(light_streak_angle); SAME(light_streak_lines);
+	SAME(stroke_width); SAME(stroke_gap); SAME(stroke_angle); SAME(stroke_rough); SAME(stroke_grain); SAME(stroke_settle); SAME(shard_size);
+	SAME(shard_width); SAME(shard_distance); SAME(shard_spin); SAME(shard_vary); SAME(shard_shape); SAME(shard_motion); SAME(grain_amount);
+	SAME(grain_size); SAME(grain_distance); SAME(grain_fall); SAME(grain_life); SAME(grain_spread); SAME(grain_kind); SAME(grain_tint);
+#undef SAME
+	if (ui.stroke_on->value || look.stroke) fail("手描きの初期はオフ");
 	// 「初期値に戻す」：グループごとに1つ（プリセット以外）。中の値は項目を作ったときの値
 	int resets = 0;
 	for (int i = 0; i < af2::ui::kMaxResetGroups; i++)
 		if (af2::ui::reset_group(i)) resets++;
-	if (type_count[L"button"] != 3 + (resets - 1)) fail("初期値に戻すボタンの数");
+	if (type_count[L"button"] != 5 + (resets - 1)) fail("初期値に戻すボタンの数");	 // 適用・線の2つ・重ねる順の2つ
 	// グループの順：プリセット（ボタンなし）→ 全体 → 基本 → …
 	auto group_name = [](int i) {
 		const auto* g = af2::ui::reset_group(i);

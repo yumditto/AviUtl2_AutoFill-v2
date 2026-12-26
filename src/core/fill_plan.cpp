@@ -50,4 +50,21 @@ FillPlan plan_fills(const std::vector<PlanFill>& fills, bool all_reached) {
 	return plan;
 }
 
+std::vector<int> moved_order(const std::vector<int>& order, int target, int step) {
+	const int n = static_cast<int>(order.size());
+	std::vector<int> at;  // 下から順の、塗りの番号
+	for (int k = 0; k < n; k++) at.push_back(k);
+	std::stable_sort(at.begin(), at.end(), [&](int a, int b) { return order[static_cast<size_t>(a)] < order[static_cast<size_t>(b)]; });
+	const auto it = std::find(at.begin(), at.end(), target);
+	if (it != at.end()) {
+		const int from = static_cast<int>(it - at.begin());
+		const int to = std::clamp(from + step, 0, n - 1);
+		at.erase(it);
+		at.insert(at.begin() + to, target);
+	}
+	std::vector<int> out(order.size());
+	for (int i = 0; i < n; i++) out[static_cast<size_t>(at[static_cast<size_t>(i)])] = i + 1;
+	return out;
+}
+
 } // namespace af2

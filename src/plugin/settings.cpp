@@ -1,0 +1,214 @@
+#include "settings.h"
+
+#include <cmath>
+
+namespace af2 {
+
+Settings read_settings() {
+	const auto& ui = ui::items();
+	Settings s;
+	s.drive = ui.drive->value;
+	s.speed = ui.speed->value;
+	s.progress = ui.progress->value;
+	s.ease_duration = std::max(ui.ease_duration->value, 0.01);
+	s.ease_mode = ui.ease_mode->value;
+	s.ease_power = std::clamp(ui.ease_power->value, 1.0, 10.0);
+	s.source = ui.source->value;
+	s.point_count = std::clamp(ui.point_count->value, 1, ui::kMaxPoints);
+	for (int k = 0; k < ui::kMaxPoints; k++) {
+		const auto& p = ui.point[k];
+		s.points[k] = PointSetting{ p.x->value, p.y->value, std::max(p.radius->value, 0.0), std::max(p.delay->value, 0.0) };
+	}
+	s.noise.duration = std::max(ui.noise_duration->value, 0.0);
+	s.noise.complexity = static_cast<int>(std::lround(ui.noise_complexity->value));
+	s.noise.evolution = ui.noise_evolution->value;
+	s.noise.scale = ui.noise_scale->value;
+	s.noise.offset_x = ui.noise_x->value;
+	s.noise.offset_y = ui.noise_y->value;
+	s.noise.contrast = ui.noise_contrast->value;
+	s.noise.seed = static_cast<uint32_t>(std::lround(std::max(ui.noise_seed->value, 0.0)));
+	s.layer = static_cast<int>(std::lround(ui.source_layer->value));
+	s.layer_channel = ui.source_channel->value;
+	s.edge_kind = ui.edge_kind->value;
+	s.edge_angle = ui.edge_angle->value;
+	s.value_channel = ui.value_channel->value;
+	s.value_duration = std::max(ui.value_duration->value, 0.0);
+	s.value_contrast = std::max(ui.value_contrast->value, 0.0);
+	s.value_invert = ui.value_invert->value;
+	s.reverse = ui.reverse->value;
+	s.trail = ui.trail->value;
+	s.loop = ui.loop->value;
+	s.loop_period = std::max(ui.loop_period->value, 0.01);
+	s.parts_on = ui.parts_on->value;
+	s.part_delay = std::max(ui.part_delay->value, 0.0);
+	s.part_order = ui.part_order->value;
+	s.part_seed = static_cast<uint32_t>(std::lround(std::max(ui.part_seed->value, 0.0)));
+	s.part_gap = std::max(ui.part_gap->value, 0.0);
+	s.outline_first = ui.outline_first->value;
+	s.outline_width = std::max(ui.outline_width->value, 1.0);
+	s.outline_inner = std::clamp(ui.outline_inner->value / 100.0, 0.0, 1.0);
+	s.border = ui.border_strength->value / 100.0;
+	s.map_influence = ui.map_influence->value;
+	s.map_border = ui.map_border->value;
+	s.map_flow = ui.map_flow->value;
+	s.map_turbulence = ui.map_turbulence->value;
+	s.border_slow = BorderSlowParams{ ui.map_border_blur->value, ui.map_border_erode->value };
+	s.flow.outline = ui.flow_outline->value == ui::kOutlineEdges ? Outline::Edges : Outline::Alpha;
+	s.flow.threshold = ui.flow_threshold->value / 100.0;
+	s.flow.smoothness = ui.flow_smoothness->value;
+	s.flow.lines = static_cast<int>(std::lround(ui.flow_lines->value));
+	s.flow.line_width = ui.flow_line_width->value / 100.0;
+	s.flow.inset = ui.flow_inset->value;
+	s.flow.softness = ui.flow_softness->value / 100.0;
+	s.flow.invert = ui.flow_invert->value;
+	s.turbulence.complexity = static_cast<int>(std::lround(ui.turb_complexity->value));
+	s.turbulence.evolution = ui.turb_evolution->value;
+	s.turbulence.scale = ui.turb_scale->value;
+	s.turbulence.brightness = ui.turb_brightness->value / 100.0;
+	s.turbulence.contrast = ui.turb_contrast->value;
+	s.turbulence.seed = static_cast<uint32_t>(std::lround(std::max(ui.turb_seed->value, 0.0)));
+	s.map_layer = static_cast<int>(std::lround(ui.map_layer->value));
+	s.map_channel = ui.map_channel->value;
+	s.map_image = ui.map_image->value;
+	s.map_image_channel = ui.map_image_channel->value;
+	s.border_expand = ui.border_expand->value;
+	s.wall_mode = ui.wall_mode->value;
+	s.wall_threshold = std::clamp(ui.wall_threshold->value / 100.0, 0.0, 1.0);
+	s.bridge_auto = ui.bridge_auto->value;
+	s.bridge_max_distance = std::max(ui.bridge_max_distance->value, 0.0);
+	s.bridge_lines = ui.bridge_lines->value;
+	s.bridge_layer = static_cast<int>(std::lround(ui.bridge_layer->value));
+	s.bridge_channel = ui.bridge_channel->value;
+	s.bridge_thickness = std::max(ui.bridge_thickness->value, 0.0);
+	// 線データ（保存された大きさが足りないときは使わない）
+	const auto* data = ui.bridge_data;
+	if (data && data->value && data->size >= static_cast<int>(sizeof(ui::BridgeLines))) {
+		s.line_count = std::clamp(data->value->count, 0, ui::BridgeLines::kMaxLines);
+		for (int i = 0; i < s.line_count; i++) s.lines[i] = data->value->lines[i];
+	}
+	s.exposure = ui.exposure->value;
+	s.fill_count = std::clamp(ui.fill_count->value, 1, ui::kMaxFills);
+	for (int k = 0; k < ui::kMaxFills; k++) {
+		const auto& u = ui.fill[k];
+		auto& f = s.fills[k];
+		f.on = u.on->value;
+		f.mode = u.mode->value;
+		f.layer = static_cast<int>(std::lround(std::max(u.layer->value, 0.0)));
+		f.tile = u.tile->value;
+		f.color = u.color->value.get_color();
+		const int num = std::clamp(u.gradient->num, 0, ui::kGradientColors);
+		for (int i = 0; i < num; i++) {
+			const auto& g = u.gradient->value[i];
+			f.gradient.push_back(GradientStop{ g.get_position() / 100.0f, g.color.r / 255.0f, g.color.g / 255.0f, g.color.b / 255.0f, g.color.a / 255.0f });
+		}
+		f.mapping = u.mapping->value;
+		f.duration = std::max(u.duration->value, 0.01);
+		f.start = std::max(u.start->value, 0.0);
+		f.end = std::max(u.end->value, 0.0);
+		f.repeat = std::clamp(static_cast<int>(std::lround(u.repeat->value)), 1, kMaxBands);
+		f.grow = u.grow->value;
+		f.blur = std::max(u.blur->value, 0.0);
+		f.displace = std::max(u.displace->value, 0.0);
+		f.displace_size = std::max(u.displace_size->value, 1.0);
+		f.seed = static_cast<uint32_t>(std::lround(std::max(u.seed->value, 0.0)));
+		f.keep_shape = u.keep_shape->value;
+		f.order = u.order->value;
+		f.blend = u.blend->value;
+		f.opacity = std::clamp(u.opacity->value / 100.0, 0.0, 1.0);
+	}
+	s.edge_blur = std::max(ui.edge_blur->value, 0.0);
+	s.composite = ui.composite->value;
+	s.preview_input = ui.preview_input->value;
+	s.char_delay = std::max(ui.char_delay->value, 0.0);
+	s.char_order = ui.char_order->value;
+	s.char_seed = static_cast<uint32_t>(std::lround(std::max(ui.char_seed->value, 0.0)));
+	s.wobble_amount = std::max(ui.wobble_amount->value, 0.0);
+	s.wobble_size = std::max(ui.wobble_size->value, 1.0);
+	s.wobble_speed = std::max(ui.wobble_speed->value, 0.0);
+	s.wobble_seed = static_cast<uint32_t>(std::lround(std::max(ui.wobble_seed->value, 0.0)));
+	s.tip.width = static_cast<float>(std::max(ui.tip_width->value, 0.0));
+	s.tip.size = static_cast<float>(std::max(ui.tip_size->value, 1.0));
+	s.tip.angle_deg = static_cast<float>(ui.tip_angle->value);
+	s.tip.pattern = static_cast<TipPattern>(std::clamp(ui.tip_pattern->value, 0, 2));
+	s.line_width = std::max(ui.line_width->value, 0.0);
+	s.line_color = ui.line_color->value.get_color();
+	s.line_glow = std::max(ui.line_glow->value, 0.0);
+	s.line_opacity = std::clamp(ui.line_opacity->value / 100.0, 0.0, 1.0);
+	auto seed_of = [](const FILTER_ITEM_TRACK* t) { return static_cast<uint32_t>(std::lround(std::max(t->value, 0.0))); };
+	s.warp.amount = std::max(ui.warp_amount->value, 0.0);
+	s.warp.width = std::max(ui.warp_width->value, 1.0);
+	s.warp.size = std::max(ui.warp_size->value, 1.0);
+	s.warp.speed = std::max(ui.warp_speed->value, 0.0);
+	s.warp.seed = seed_of(ui.warp_seed);
+	s.water.amount = std::clamp(ui.water_amount->value / 100.0, 0.0, 1.0);
+	s.water.bleed = s.water.amount > 0.0 ? std::max(ui.water_bleed->value, 0.0) : 0.0;
+	s.water.pool = std::max(ui.water_pool->value, 0.5);
+	s.water.mottle = std::clamp(ui.water_mottle->value / 100.0, 0.0, 1.0);
+	s.water.size = std::max(ui.water_size->value, 1.0);
+	s.water.seed = seed_of(ui.water_seed);
+	s.gloss.amount = std::clamp(ui.gloss_amount->value / 100.0, 0.0, 1.0);
+	s.gloss.round = std::max(ui.gloss_round->value, 1.0);
+	s.gloss.angle = ui.gloss_angle->value;
+	s.gloss.shine = std::max(ui.gloss_shine->value / 100.0, 0.0);
+	s.gloss.clear = std::clamp(ui.gloss_clear->value / 100.0, 0.0, 1.0);
+	s.gloss.refract = ui.gloss_refract->value;
+	s.gloss.back = ui.gloss_back->value;
+	s.light.amount = std::max(ui.light_amount->value / 100.0, 0.0);
+	s.light.front = ui.light_front->value;
+	s.light.core = ui.light_core->value.get_color();
+	s.light.tint = ui.light_tint->value;
+	s.light.color = ui.light_color->value.get_color();
+	s.light.width = std::max(ui.light_width->value, 0.5);
+	s.light.tail = std::max(ui.light_tail->value, 1.0);
+	s.light.spread = std::max(ui.light_spread->value, 2.0);
+	s.light.spill = std::clamp(ui.light_spill->value / 100.0, 0.0, 1.0);
+	s.light.spark = std::clamp(ui.light_spark->value / 100.0, 0.0, 1.0);
+	s.light.spark_size = std::max(ui.light_spark_size->value, 2.0);
+	s.light.spark_speed = std::max(ui.light_spark_speed->value, 0.0);
+	s.light.streak = std::max(ui.light_streak->value / 100.0, 0.0);
+	s.light.streak_length = std::max(ui.light_streak_length->value, 4.0);
+	s.light.streak_angle = ui.light_streak_angle->value;
+	s.light.streak_lines = std::clamp(ui.light_streak_lines->value, 1, 3);
+	s.light.seed = seed_of(ui.light_seed);
+	// S15
+	s.stroke.on = ui.stroke_on->value;
+	s.stroke.settle = ui.stroke_settle->value;
+	s.stroke.params.width = std::max(ui.stroke_width->value, 1.0);
+	s.stroke.params.gap = std::max(ui.stroke_gap->value / 100.0, 0.05);
+	s.stroke.params.angle_deg = ui.stroke_angle->value;
+	s.stroke.params.rough = std::clamp(ui.stroke_rough->value / 100.0, 0.0, 1.0);
+	s.stroke.params.grain = std::clamp(ui.stroke_grain->value / 100.0, 0.0, 1.0);
+	s.stroke.params.seed = seed_of(ui.stroke_seed);
+	s.layer_place = ui.layer_place->value;
+	s.switch_layer = static_cast<int>(std::lround(std::max(ui.switch_layer->value, 0.0)));
+	s.switch_base = ui.switch_base->value;
+	s.shard.size = ui.shard_size->value > 0.0 ? std::max(ui.shard_size->value, 3.0) : 0.0;
+	s.shard.shape = static_cast<ShardShape>(std::clamp(ui.shard_shape->value, 0, 3));
+	s.shard.width = std::max(ui.shard_width->value, 1.0);
+	s.shard.vary = std::clamp(ui.shard_vary->value / 100.0, 0.0, 1.0);
+	s.shard.seed = seed_of(ui.shard_seed);
+	s.shard_pose.fly = ui.shard_motion->value == ui::kShardFly;
+	s.shard_pose.distance = std::max(ui.shard_distance->value, 0.0);
+	s.shard_pose.spin_deg = std::max(ui.shard_spin->value, 0.0);
+	s.shard_pose.width = s.shard.width;
+	s.grain.amount = std::max(ui.grain_amount->value / 100.0, 0.0);
+	s.grain.kind = static_cast<GrainKind>(std::clamp(ui.grain_kind->value, 0, 2));
+	s.grain.size = std::max(ui.grain_size->value, 0.5);
+	s.grain.distance = std::max(ui.grain_distance->value, 0.0);
+	s.grain.fall = ui.grain_fall->value;
+	s.grain.life = std::max(ui.grain_life->value, 0.05);
+	s.grain.spread_deg = std::clamp(ui.grain_spread->value, 0.0, 360.0);
+	s.grain.tint = static_cast<GrainTint>(std::clamp(ui.grain_tint->value, 0, 2));
+	const PIXEL_RGBA grain_color = ui.grain_color->value.get_color();
+	s.grain.color[0] = grain_color.r / 255.0f;
+	s.grain.color[1] = grain_color.g / 255.0f;
+	s.grain.color[2] = grain_color.b / 255.0f;
+	s.grain.seed = seed_of(ui.grain_seed);
+	s.output = ui.output->value;
+	s.view = ui.view->value;
+	s.antialias = ui.antialias->value;
+	s.resolution = ui.resolution->value;
+	return s;
+}
+
+} // namespace af2

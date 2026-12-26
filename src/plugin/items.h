@@ -42,6 +42,13 @@ enum LightFront { kFrontNow = 0, kFrontAll = 1, kFrontFill1 = 2 };
 enum LightTint { kTintColor = 0, kTintFill = 1 };
 // 液体が透ける物（S13）：後ろの画面を読んで曲げる／透かすだけ
 enum LiquidBack { kBackScreen = 0, kBackNone = 1 };
+// S15
+enum LayerPlace { kPlaceCenter = 0, kPlaceScreen = 1 };		   // 別のレイヤーの置き方：中心を合わせる／画面の位置のまま
+enum SwitchBase { kSwitchErase = 0, kSwitchKeep = 1 };		   // 絵の切りかえ：元の絵を、塗られた所から消す／そのまま残す
+enum ShardShape { kShardCrack = 0, kShardHex, kShardSquare, kShardTriangle };  // core/shards.h の ShardShape と同じ番号
+enum ShardMotion { kShardOpen = 0, kShardFly = 1 };
+enum GrainKind { kGrainDrop = 0, kGrainSpark = 1, kGrainPaper = 2 };
+enum GrainTint { kGrainFill = 0, kGrainColor = 1, kGrainMix = 2 };	// 塗りの色／選んだ色／色とりどり
 enum LoopMode { kLoopNone = 0, kLoopRepeat = 1, kLoopPingPong = 2 };
 // core/fill.h の TipPattern と同じ番号
 enum TipPatternUi { kTipDots = 0, kTipDither = 1, kTipLines = 2 };
@@ -65,6 +72,7 @@ struct PointItems {
 };
 
 struct FillItems {
+	FILTER_ITEM_CHECK* on;		   // オフなら描かない（S15）
 	FILTER_ITEM_SELECT* mode;
 	FILTER_ITEM_COLOR* color;
 	FILTER_ITEM_COLOR_LIST<kGradientColors>* gradient;
@@ -99,6 +107,7 @@ struct Items {
 	PointItems point[kMaxPoints];
 	FILTER_ITEM_TRACK* border_strength;
 	FILTER_ITEM_CHECK* reverse;	 // 逆再生（S9）
+	FILTER_ITEM_CHECK* trail;	 // 動きの跡を残す（S15）
 	FILTER_ITEM_SELECT* loop;	 // ループ（S10）
 	FILTER_ITEM_TRACK* loop_period;
 	FILTER_ITEM_SELECT* fill_count;
@@ -138,6 +147,16 @@ struct Items {
 	FILTER_ITEM_CHECK* outline_first;
 	FILTER_ITEM_TRACK* outline_width;
 	FILTER_ITEM_TRACK* outline_inner;
+
+	// 手描き（S15）
+	FILTER_ITEM_CHECK* stroke_on;
+	FILTER_ITEM_TRACK* stroke_width;
+	FILTER_ITEM_TRACK* stroke_gap;
+	FILTER_ITEM_TRACK* stroke_angle;
+	FILTER_ITEM_TRACK* stroke_rough;
+	FILTER_ITEM_TRACK* stroke_grain;
+	FILTER_ITEM_CHECK* stroke_settle;
+	FILTER_ITEM_TRACK* stroke_seed;
 
 	// 速度マップ
 	FILTER_ITEM_TRACK* map_influence;
@@ -183,6 +202,11 @@ struct Items {
 
 	// 塗り1〜5
 	FillItems fill[kMaxFills];
+	FILTER_ITEM_SELECT* move_fill;	// 「上に重ねる」「下に重ねる」ボタンで動かす塗り（S15）
+
+	// 絵の切りかえ（S15）
+	FILTER_ITEM_TRACK* switch_layer;
+	FILTER_ITEM_SELECT* switch_base;
 
 	// 先端の光（S13）
 	FILTER_ITEM_TRACK* light_amount;
@@ -225,6 +249,26 @@ struct Items {
 	FILTER_ITEM_TRACK* warp_size;
 	FILTER_ITEM_TRACK* warp_speed;
 	FILTER_ITEM_TRACK* warp_seed;
+	// かけら（S15）
+	FILTER_ITEM_TRACK* shard_size;
+	FILTER_ITEM_SELECT* shard_shape;
+	FILTER_ITEM_SELECT* shard_motion;
+	FILTER_ITEM_TRACK* shard_width;
+	FILTER_ITEM_TRACK* shard_distance;
+	FILTER_ITEM_TRACK* shard_spin;
+	FILTER_ITEM_TRACK* shard_vary;
+	FILTER_ITEM_TRACK* shard_seed;
+	// 先端の粒（S15）
+	FILTER_ITEM_TRACK* grain_amount;
+	FILTER_ITEM_SELECT* grain_kind;
+	FILTER_ITEM_TRACK* grain_size;
+	FILTER_ITEM_TRACK* grain_distance;
+	FILTER_ITEM_TRACK* grain_fall;
+	FILTER_ITEM_TRACK* grain_life;
+	FILTER_ITEM_TRACK* grain_spread;
+	FILTER_ITEM_SELECT* grain_tint;
+	FILTER_ITEM_COLOR* grain_color;
+	FILTER_ITEM_TRACK* grain_seed;
 	// 水彩（S12）
 	FILTER_ITEM_TRACK* water_amount;
 	FILTER_ITEM_TRACK* water_bleed;
@@ -245,6 +289,7 @@ struct Items {
 	FILTER_ITEM_TRACK* edge_blur;
 	FILTER_ITEM_TRACK* exposure;
 	FILTER_ITEM_SELECT* composite;
+	FILTER_ITEM_SELECT* layer_place;  // 別のレイヤーの置き方（S15）
 	FILTER_ITEM_SELECT* output;	 // 出力（S10）：結果／マスク／マスク（黒地）
 	FILTER_ITEM_TRACK* char_delay;
 	FILTER_ITEM_SELECT* char_order;	 // 文字の順番（S9）

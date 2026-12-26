@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "core/fmm.h"
@@ -65,6 +67,41 @@ ImageF resize_image(const ImageF& src, int width, int height, int threads) {
 			}
 	});
 	return out;
+}
+
+void keep_specks(const ImageF& from, ImageF& to, int threads) {
+	if (from.empty() || to.empty()) return;
+	const double rx = static_cast<double>(to.width) / from.width, ry = static_cast<double>(to.height) / from.height;
+	// 元のピクセル i が重なる、直した後のピクセルの範囲
+	auto range = [](int i, double r, int size) {
+		const int a = std::min(static_cast<int>(std::floor(i * r + 1e-6)), size - 1);
+		return std::pair<int, int>(a, std::clamp(static_cast<int>(std::ceil((i + 1) * r - 1e-6)) - 1, a, size - 1));
+	};
+	std::vector<std::pair<size_t, float>> lost;
+	std::mutex mutex;
+	parallel_for(from.height, threads, [&](int row0, int row1) {
+		std::vector<std::pair<size_t, float>> mine;
+		for (int y = row0; y < row1; y++) {
+			const auto [y0, y1] = range(y, ry, to.height);
+			for (int x = 0; x < from.width; x++) {
+				const float a = from.at(x, y);
+				if (a < 0.5f) continue;
+				const auto [x0, x1] = range(x, rx, to.width);
+				if (to.at(x0, y0) >= 0.5f) continue;
+				// 上下左右の隣に形が残っていれば、塗りはそこから入れる
+				bool found = false;
+				for (int j = std::max(y0 - 1, 0); j <= std::min(y1 + 1, to.height - 1) && !found; j++)
+					for (int i = std::max(x0 - 1, 0); i <= std::min(x1 + 1, to.width - 1) && !found; i++)
+						found = to.at(i, j) >= 0.5f && ((i >= x0 && i <= x1) || (j >= y0 && j <= y1));
+				if (found) continue;
+				for (int j = y0; j <= y1; j++)
+					for (int i = x0; i <= x1; i++) mine.emplace_back(to.index(i, j), a);
+			}
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		lost.insert(lost.end(), mine.begin(), mine.end());
+	});
+	for (const auto& [i, a] : lost) to.pixels[i] = std::max(to.pixels[i], a);
 }
 
 ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads) {

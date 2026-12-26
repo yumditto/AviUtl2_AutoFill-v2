@@ -3,9 +3,9 @@
 # ビルドとパッケージ作成：au2 release   （CI では .github/workflows/build.yml が実行する）
 
 [project]
-id = "Tsutau"
-name = "ツタウ"
-version = "1.0.0"
+id = "InkSprout"
+name = "InkSprout"
+version = "1.1.0"
 
 [build_group]
 cmake_debug = [
@@ -18,28 +18,28 @@ cmake_release = [
 ]
 
 [artifacts.plugin]
-destination = "Plugin/Tsutau/Tsutau.auf2"
+destination = "Plugin/InkSprout/InkSprout.auf2"
 
 [artifacts.plugin.profiles.debug]
 build = { group = "cmake_debug" }
-source = "build/Debug/Tsutau.dll"
+source = "build/Debug/InkSprout.dll"
 
 [artifacts.plugin.profiles.release]
 build = { group = "cmake_release" }
-source = "build/Release/Tsutau.dll"
+source = "build/Release/InkSprout.dll"
 
 # 著作権表示（MIT の条件）。プラグインと一緒に入れる
 [artifacts.licenses]
 source = "package/LICENSES.txt"
-destination = "Plugin/Tsutau/LICENSES.txt"
+destination = "Plugin/InkSprout/LICENSES.txt"
 
 [development]
 aviutl2_version = "latest"
 
 [release]
 package_template = "package/package.txt"
-package_id = "Tsutau"
-package_name = "ツタウ"
-package_information = "ツタウ v{version} By yumditto"
+package_id = "InkSprout"
+package_name = "InkSprout"
+package_information = "InkSprout v{version} By yumditto"
 uninstall_subfolder_file = true
-zip_name = "Tsutau-v{version}"
+zip_name = "InkSprout-v{version}"

@@ -121,6 +121,62 @@ Look outline_light() {
 	return l;
 }
 
+// クレヨン：ジグザグに塗ってから、すき間が埋まる
+Look crayon() {
+	Look l;
+	l.stroke = true;
+	return l;
+}
+Look shards(int shape, double size, double width) {
+	Look l;
+	l.shard_shape = shape;
+	l.shard_size = size;
+	l.shard_width = width;
+	return l;
+}
+// 六角形：順番に、回らずに開く
+Look hexagons() {
+	Look l = shards(kShardHex, 30.0, 140.0);
+	l.shard_spin = 0.0;
+	l.shard_vary = 20.0;
+	return l;
+}
+// 飛んでくるかけら
+Look flying_shards() {
+	Look l = shards(kShardCrack, 36.0, 220.0);
+	l.shard_motion = kShardFly;
+	l.shard_distance = 120.0;
+	l.shard_spin = 180.0;
+	return l;
+}
+Look grains(int kind, double amount, double size) {
+	Look l;
+	l.grain_kind = kind;
+	l.grain_amount = amount;
+	l.grain_size = size;
+	return l;
+}
+// 火花：先端が光って、火花が散る
+Look sparks() {
+	Look l = light(2.0, 0xff8020, 30.0, 30.0);
+	l.grain_kind = kGrainSpark;
+	l.grain_amount = 60.0;
+	l.grain_size = 9.0;
+	l.grain_distance = 90.0;
+	l.grain_life = 0.6;
+	return l;
+}
+// 紙ふぶき：いろいろな色の紙が、ゆっくり落ちる
+Look confetti() {
+	Look l = grains(kGrainPaper, 50.0, 12.0);
+	l.grain_distance = 90.0;
+	l.grain_fall = 140.0;
+	l.grain_life = 1.5;
+	l.grain_spread = 180.0;
+	l.grain_tint = kGrainMix;
+	return l;
+}
+
 // 値はテスト画像（文字・図形）を見て自作。帯の幅は持続時間に対する %
 const Preset kPresets[] = {
 	{ L"（選んでください）", 0, 0.0, {}, {} },
@@ -140,6 +196,13 @@ const Preset kPresets[] = {
 	{ L"出現：水彩", 1, 0.0, { original() }, water(100.0, 8.0, 8.0) },
 	{ L"出現：液体", 1, 0.0, { original() }, liquid(13.0) },
 	{ L"出現：透明な水", 1, 0.0, { original() }, clear_water() },
+	{ L"出現：クレヨン", 1, 0.0, { original() }, crayon() },
+	{ L"出現：割れ目が開く", 1, 0.0, { original() }, shards(kShardCrack, 40.0, 120.0) },
+	{ L"出現：六角形", 1, 0.0, { original() }, hexagons() },
+	{ L"出現：かけらが集まる", 1, 0.0, { original() }, flying_shards() },
+	{ L"出現：しぶき", 1, 0.0, { original() }, grains(kGrainDrop, 60.0, 8.0) },
+	{ L"出現：火花", 1, 0.0, { original() }, sparks() },
+	{ L"出現：紙ふぶき", 1, 0.0, { original() }, confetti() },
 	// 波
 	{ L"波：1本", 2, 0.0, { original(), color(0x40c0ff, 1.0, 0.0, 25.0) }, {} },
 	{ L"波：3本", 2, 0.0, { original(), [] { Fill f = color(0x40c0ff, 0.6, 0.0, 30.0); f.repeat = 3; return f; }() }, {} },

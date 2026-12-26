@@ -167,7 +167,7 @@ VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& s
 }
 
 void settle_faint(const ImageF& alpha, const ImageF& speed, ImageF& t, ImageF& out_speed, bool islands, double max_distance,
-				  const Image<int32_t>* part, int threads) {
+				  const Image<int32_t>* part, int threads, std::vector<std::pair<size_t, int32_t>>* moved) {
 	const int w = t.width, h = t.height;
 	constexpr int kEdge = 2;
 	constexpr float kHaze = 1.0f / 32.0f;	// これより薄い所は、ほとんど見えない
@@ -232,11 +232,16 @@ void settle_faint(const ImageF& alpha, const ImageF& speed, ImageF& t, ImageF& o
 		const ImageF& f = out_speed.empty() ? speed : out_speed;
 		for (size_t i : list) {
 			const int32_t j = nearest.pixels[i];
-			if (j < 0 || (part && part->pixels[static_cast<size_t>(j)] != part->pixels[i])) continue;
+			if (j < 0) continue;
+			const bool other = part && part->pixels[static_cast<size_t>(j)] != part->pixels[i];
+			// 別のかたまりの方が近いときは、どこからも届いていない所だけ、そのかたまりに入れる
+			if (other && (!moved || t.pixels[i] != kNever)) continue;
 			const double dx = static_cast<double>(i % w) - j % w, dy = static_cast<double>(i / w) - j / w;
 			const double d = std::sqrt(dx * dx + dy * dy);
 			const float v = t.pixels[static_cast<size_t>(j)] + static_cast<float>(d);
-			if (d <= limit(i) && v < t.pixels[i]) fixes.push_back(Fix{ i, v, f.pixels[static_cast<size_t>(j)] });
+			if (!(d <= limit(i) && v < t.pixels[i])) continue;
+			fixes.push_back(Fix{ i, v, f.pixels[static_cast<size_t>(j)] });
+			if (other) moved->emplace_back(i, part->pixels[static_cast<size_t>(j)]);
 		}
 	};
 	const double inf = std::numeric_limits<double>::infinity();

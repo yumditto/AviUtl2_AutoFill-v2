@@ -9,18 +9,18 @@ namespace {
 constexpr LPCWSTR kSrc = L"resource:af2_pad_src";
 }
 
-bool pad_object(FILTER_PROC_VIDEO* video, int width, int height, int margin) {
-	if (margin <= 0 || width <= 0 || height <= 0) return true;
+bool pad_object(FILTER_PROC_VIDEO* video, int width, int height, int margin_x, int margin_y) {
+	if ((margin_x <= 0 && margin_y <= 0) || width <= 0 || height <= 0) return true;
 	if (!video->copy_image_resource(kSrc, L"object")) {
 		log::warn(L"余白：元画像のコピーに失敗");
 		return false;
 	}
-	video->set_image_data(nullptr, width + margin * 2, height + margin * 2);
+	video->set_image_data(nullptr, width + margin_x * 2, height + margin_y * 2);
 
 	struct Params {
 		int offset_x, offset_y;
 		int src_w, src_h;
-	} params = { margin, margin, width, height };
+	} params = { margin_x, margin_y, width, height };
 	static_assert(sizeof(Params) % 16 == 0, "constant buffer size");
 
 	LPCWSTR resources[] = { kSrc };

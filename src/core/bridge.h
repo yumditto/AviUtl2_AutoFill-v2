@@ -36,4 +36,11 @@ void place_centered(int width, int height, const ImageF& value, ImageF& out);
 // A = max(A, 橋)
 void add_bridge(ImageF& alpha, const ImageF& bridge);
 
+// 角だけで触れている形（ドット絵など）をつなぐ。FMM は上下左右にしか進まないので、角のすき間に1pxの橋を置く。
+// wall：線画の線（形を分ける物なので、ここには置かない）。空なら無し
+void bridge_corners(const ImageF& shape, const ImageF& wall, ImageF& bridge);
+
+// どの形にも触れていない橋を消す（点がそこへ動いたり、かたまりに数えられたりして、何も出なくなるのを防ぐ）
+void drop_loose_bridge(const ImageF& shape, ImageF& bridge);
+
 } // namespace af2

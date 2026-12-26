@@ -41,11 +41,7 @@ void pack_arrival(const ImageF& t, const ImageF& speed, PackedArrival& out, cons
 				p[0] = never;
 				p[1] = 0;
 			} else {
-				const double u = std::min(static_cast<double>(v) * inv, 1.0);
-				const uint16_t hi = float_to_half(static_cast<float>(u));
-				const double rest = u - static_cast<double>(half_to_float(hi));
-				p[0] = hi;
-				p[1] = float_to_half(static_cast<float>(rest * kLoScale));
+				pack_t(static_cast<double>(v) * inv, p);
 			}
 			// F と始点の強さは、ほとんどが 0 か 1 なので、変換を省く
 			const float f = has_speed ? speed.pixels[i] : 0.0f;

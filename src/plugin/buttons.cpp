@@ -9,7 +9,9 @@
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <vector>
 
+#include "core/fill_plan.h"
 #include "items.h"
 #include "log.h"
 #include "presets.h"
@@ -274,6 +276,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	for (int k = 0; k < p.fill_count && k < ui::kMaxFills; k++) {
 		const auto& f = p.fills[k];
 		const auto& u = ui.fill[k];
+		w.check(u.on, true);
 		w.select(u.mode, f.mode);
 		if (f.mode == ui::kFillColor) w.color(u.color, f.color);
 		w.track(u.duration, f.duration);
@@ -289,7 +292,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
-	// 塗り以外の見た目（S10〜S13）。プリセットで使わない物は初期値に戻す
+	// 塗り以外の見た目（S10〜S15）。プリセットで使わない物は初期値に戻す
 	const auto& l = p.look;
 	w.track(ui.wobble_amount, l.wobble_amount);
 	w.track(ui.wobble_size, l.wobble_size);
@@ -338,9 +341,65 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.track(ui.light_streak_length, l.light_streak_length);
 	w.track(ui.light_streak_angle, l.light_streak_angle);
 	w.select(ui.light_streak_lines, l.light_streak_lines);
+	w.check(ui.stroke_on, l.stroke);
+	w.track(ui.stroke_width, l.stroke_width);
+	w.track(ui.stroke_gap, l.stroke_gap);
+	w.track(ui.stroke_angle, l.stroke_angle);
+	w.track(ui.stroke_rough, l.stroke_rough);
+	w.track(ui.stroke_grain, l.stroke_grain);
+	w.check(ui.stroke_settle, l.stroke_settle);
+	w.track(ui.shard_size, l.shard_size);
+	w.select(ui.shard_shape, l.shard_shape);
+	w.select(ui.shard_motion, l.shard_motion);
+	w.track(ui.shard_width, l.shard_width);
+	w.track(ui.shard_distance, l.shard_distance);
+	w.track(ui.shard_spin, l.shard_spin);
+	w.track(ui.shard_vary, l.shard_vary);
+	w.track(ui.grain_amount, l.grain_amount);
+	w.select(ui.grain_kind, l.grain_kind);
+	w.track(ui.grain_size, l.grain_size);
+	w.track(ui.grain_distance, l.grain_distance);
+	w.track(ui.grain_fall, l.grain_fall);
+	w.track(ui.grain_life, l.grain_life);
+	w.track(ui.grain_spread, l.grain_spread);
+	w.select(ui.grain_tint, l.grain_tint);
 	log::info(L"プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
 			  w.failed, w.skipped);
 }
+
+namespace {
+
+// 選んだ塗りを、重ねる順で step 個ずらす（+1 = 上、−1 = 下）
+void move_fill(int step, EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect) {
+	const auto& ui = ui::items();
+	const int count = std::clamp(ui.fill_count->value, 1, ui::kMaxFills);
+	const int target = ui.move_fill->value - 1;
+	if (target < 0 || target >= count) {
+		log::info(L"重ねる順：塗り%dは使っていない（塗りの数=%d）", target + 1, count);
+		return;
+	}
+	if (!edit || !object || !edit->find_effect || !edit->get_effect_item_value || !edit->set_effect_item_value) {
+		log::warn(L"重ねる順：編集の関数が使えない");
+		return;
+	}
+	Writer w{ edit, edit->find_effect(object, effect) };
+	if (!w.effect) {
+		log::warn(L"重ねる順：エフェクト\"%ls\"が見つからない", effect ? effect : L"(null)");
+		return;
+	}
+	std::vector<int> order;
+	for (int k = 0; k < count; k++) order.push_back(ui.fill[k].order->value);
+	const std::vector<int> next = moved_order(order, target, step);
+	// 変わった物だけ書く
+	for (int k = 0; k < count; k++)
+		if (next[static_cast<size_t>(k)] != order[static_cast<size_t>(k)]) w.select(ui.fill[k].order, next[static_cast<size_t>(k)]);
+	log::info(L"重ねる順：塗り%dは下から%d番目（書けた %d 個、書けなかった %d 個）", target + 1, next[static_cast<size_t>(target)], w.ok, w.failed);
+}
+
+} // namespace
+
+void on_fill_up(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) { move_fill(1, edit, object, effect); }
+void on_fill_down(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR) { move_fill(-1, edit, object, effect); }
 
 namespace {
 

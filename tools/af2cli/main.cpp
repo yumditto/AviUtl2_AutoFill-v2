@@ -859,7 +859,7 @@ int cmd_fill_style(int argc, char** argv) {
 void usage() {
 	std::fprintf(stderr,
 				 "使い方:\n"
-				 "  af2cli bench <幅> <高さ> <text|full> [スレッド数] [回数] [計算解像度]\n"
+				 "  af2cli bench <幅> <高さ> <text|full> [スレッド数] [回数] [計算解像度] [stroke|shard|trail|trailratio|turb]\n"
 				 "  af2cli gen-circle <out.png> <size>\n"
 				 "  af2cli alpha <in.png> <out.png>\n"
 				 "  af2cli pad <in.png> <out.png> <margin>\n"
@@ -914,6 +914,30 @@ int cmd_bench(int argc, char** argv) {
 	in.source = af2::SourceKind::Points;
 	in.points.push_back(af2::Source{ w * 0.5, h * 0.5, 0.0, 0.0 });
 	in.extend_px = 32.0;
+	// 追加機能5（S15）
+	const std::string extra = argc > 8 ? argv[8] : "";
+	in.stroke_on = extra == "stroke";
+	if (extra == "shard") in.shard.size = 40.0;
+	if (extra.rfind("trail", 0) == 0 || extra == "turb") in.trail_ratio = extra == "trailratio";
+	const int frames = 120;
+	if (extra.rfind("trail", 0) == 0) {
+		af2::Trail track;
+		for (int f = 0; f < frames; f++) {
+			const double u = f / (frames - 1.0);
+			track.push_back(af2::TrailPoint{ w * u, h * (0.5 + 0.3 * std::sin(u * 12.0)), 0.0, in.trail_ratio ? 0.0 : u * w, in.trail_ratio ? u : 0.0 });
+		}
+		in.trails.push_back(af2::connect_trail(track));
+	}
+	if (extra == "turb") {
+		in.map_turbulence = true;
+		for (int f = 0; f < frames; f++) {
+			af2::TurbulenceFrame q;
+			q.t = f * w / 60.0;
+			q.params = in.turbulence;
+			q.params.evolution = f * 2.0;
+			in.turbulence_frames.push_back(q);
+		}
+	}
 	for (int th : { 1, threads }) {
 		std::vector<double> totals, moves;
 		af2::ArrivalField field;
@@ -928,6 +952,7 @@ int cmd_bench(int argc, char** argv) {
 		af2::ArrivalOutput out2;
 		for (int r = 0; r < reps; r++) {
 			moved.points[0].x = w * (0.3 + 0.1 * r);
+			for (auto& track : moved.trails) track[0].x += 1.0;
 			const auto t0 = std::chrono::steady_clock::now();
 			af2::compute_from_field(moved, field, out2, th);
 			moves.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());

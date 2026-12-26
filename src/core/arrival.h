@@ -1,6 +1,7 @@
 // T の入力を作る（docs/01_構成案.md 3.1）：アルファから F、始点の位置合わせ
 #pragma once
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "core/fill_plan.h"
@@ -40,9 +41,10 @@ void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<
 //       （自動ブリッジは A ≧ 0.5 の形だけをつなぐので、薄いだけの点は最後まで塗られなかった）。max_distance > 0 ならその距離まで
 //   ほとんど見えない所（A < 1/32）：縮小した画像の縁のにじみなど。いちばん近い、もう少し濃い所の T + 距離にする
 //       （F = A = 1/255 だと1pxに255かかり、見えないピクセルが進行度の100%を決めてしまう）
-// part：かたまりの番号。あれば同じかたまりの形からだけ取る。speed は直す所があるときだけ out_speed に写す（無ければ空にする）
+// part：かたまりの番号。あれば同じかたまりの形からだけ取る。ただし moved があれば、届かない所はいちばん近い形のかたまりへ移し、
+//       （ピクセル, 新しい番号）を moved に足す。speed は直す所があるときだけ out_speed に写す（無ければ空にする）
 void settle_faint(const ImageF& alpha, const ImageF& speed, ImageF& t, ImageF& out_speed, bool islands, double max_distance,
-				  const Image<int32_t>* part = nullptr, int threads = 1);
+				  const Image<int32_t>* part = nullptr, int threads = 1, std::vector<std::pair<size_t, int32_t>>* moved = nullptr);
 
 // 見えている所（A > 0）で届いた T の最小（グラデーションのフィット）。届いた所が無ければ0
 float visible_t_min(const ImageF& alpha, const ImageF& t);

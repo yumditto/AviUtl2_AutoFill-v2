@@ -40,6 +40,14 @@ struct Look {
 	double light_spark = 30.0, light_spark_size = 12.0, light_spark_speed = 1.0;
 	double light_streak = 0.0, light_streak_length = 80.0, light_streak_angle = 0.0;
 	int light_streak_lines = 1;
+	// S15
+	bool stroke = false;
+	double stroke_width = 14.0, stroke_gap = 110.0, stroke_angle = -55.0, stroke_rough = 40.0, stroke_grain = 50.0;
+	bool stroke_settle = true;
+	double shard_size = 0.0, shard_width = 120.0, shard_distance = 80.0, shard_spin = 90.0, shard_vary = 50.0;
+	int shard_shape = ui::kShardCrack, shard_motion = ui::kShardOpen;
+	double grain_amount = 0.0, grain_size = 6.0, grain_distance = 60.0, grain_fall = 60.0, grain_life = 0.8, grain_spread = 90.0;
+	int grain_kind = ui::kGrainDrop, grain_tint = ui::kGrainFill;
 };
 
 struct Preset {

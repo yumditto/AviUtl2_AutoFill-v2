@@ -12,6 +12,10 @@ void on_remove_bridge_line(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR eff
 using ButtonCallback = void (*)(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 ButtonCallback reset_callback(int index);
 
+// 「重ねる順::動かす塗り」で選んだ塗りを、1つ上・1つ下に重ねる（S15）。「順序」を1から振り直す
+void on_fill_up(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
+void on_fill_down(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
+
 // プリセットの適用（S7で実装。S0ではログだけ）
 void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, LPCWSTR item);
 

@@ -41,6 +41,8 @@ void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out
 void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads = 1);
 // 乱流ノイズ（オブジェクト座標、画像の中心が0）
 void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out, int threads = 1);
+// 乱流ノイズを、step px ごとの格子で読む（動く速度マップ用。S15）。格子の (i, j) は (i × step − cx, j × step − cy) の値
+void turbulence_grid(int width, int height, double step, double cx, double cy, const TurbulenceParams& p, ImageF& out, int threads = 1);
 // 別レイヤーの値（中心を合わせて等倍。外は1 = 影響なし）
 void layer_map(int width, int height, const ImageF& value, ImageF& out);
 

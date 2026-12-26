@@ -78,7 +78,16 @@ FILTER_ITEM_SELECT::ITEM g_back_list[] = { { L"後ろの画面", kBackScreen }, 
 FILTER_ITEM_SELECT::ITEM g_composite_list[] = {
 	{ L"なし", kCompositeNone }, { L"元画像", kCompositeInput }, { L"速度マップ", kCompositeSpeedMap }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_resolution_list[] = { { L"1/2", kResHalf }, { L"等倍", kResFull }, { L"2倍", kResDouble }, { nullptr, 0 } };
-FILTER_ITEM_SELECT::ITEM g_preset_list[32] = {};  // presets.cpp の表から作る
+// S15
+FILTER_ITEM_SELECT::ITEM g_place_list[] = { { L"中心を合わせる", kPlaceCenter }, { L"画面の位置のまま", kPlaceScreen }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_switch_base_list[] = { { L"塗られた所から消す", kSwitchErase }, { L"そのまま残す", kSwitchKeep }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_shard_shape_list[] = {
+	{ L"割れ目", kShardCrack }, { L"六角形", kShardHex }, { L"四角", kShardSquare }, { L"三角", kShardTriangle }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_shard_motion_list[] = { { L"その場で開く", kShardOpen }, { L"飛んでくる", kShardFly }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_grain_kind_list[] = { { L"しずく", kGrainDrop }, { L"火花", kGrainSpark }, { L"紙ふぶき", kGrainPaper }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_grain_tint_list[] = { { L"塗りの色", kGrainFill }, { L"選んだ色", kGrainColor }, { L"色とりどり", kGrainMix }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_move_fill_list[] = { { L"塗り1", 1 }, { L"塗り2", 2 }, { L"塗り3", 3 }, { L"塗り4", 4 }, { L"塗り5", 5 }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_preset_list[64] = {};  // presets.cpp の表から作る
 
 constexpr double kPosRange = 10000.0;
 constexpr double kAngleRange = 36000.0;
@@ -248,7 +257,7 @@ State* build() {
 	//------------------------------------------------------------------
 	// プリセット
 	b.add<FILTER_ITEM_GROUP>(L"プリセット", false);
-	const int n_presets = std::min(presets::count(), 31);
+	const int n_presets = std::min(presets::count(), 63);
 	for (int i = 0; i < n_presets; i++) g_preset_list[i] = FILTER_ITEM_SELECT::ITEM{ presets::get(i).name, i };
 	g_preset_list[n_presets] = FILTER_ITEM_SELECT::ITEM{ nullptr, 0 };
 	it.preset = b.add<FILTER_ITEM_SELECT>(L"プリセット::種類", 0, g_preset_list);
@@ -260,6 +269,7 @@ State* build() {
 	it.edge_blur = b.track(L"全体::縁のぼかし", 0.0, 0.0, 100.0, 0.1);
 	it.exposure = b.track(L"全体::露出", 1.0, 0.1, 10.0, 0.01);
 	it.composite = b.add<FILTER_ITEM_SELECT>(L"全体::元画像に重ねる", kCompositeNone, g_composite_list);
+	it.layer_place = b.add<FILTER_ITEM_SELECT>(L"全体::別レイヤーの位置", kPlaceCenter, g_place_list);	// 始点・速度マップ・ブリッジ・塗り・絵の切りかえ（S15）
 	it.output = b.add<FILTER_ITEM_SELECT>(L"全体::出力", kOutputResult, g_output_list);
 	it.char_delay = b.track(L"全体::オブジェクト毎の遅延", 0.0, 0.0, 10.0, 0.01);
 	it.char_order = b.add<FILTER_ITEM_SELECT>(L"全体::順番", kOrderForward, g_char_order_list);
@@ -316,6 +326,7 @@ State* build() {
 	}
 	b.add<FILTER_ITEM_SEPARATOR>(L"共通");
 	it.border_strength = b.track(L"境界の強さ", 100.0, 0.0, 100.0, 0.1);
+	it.trail = b.add<FILTER_ITEM_CHECK>(L"動きの跡を残す", true);	// 点と乱流ノイズに移動を付けたとき（S15）
 	it.reverse = b.add<FILTER_ITEM_CHECK>(L"逆再生", false);
 	it.loop = b.add<FILTER_ITEM_SELECT>(L"ループ", kLoopNone, g_loop_list);
 	it.loop_period = b.track(L"ループ::周期", 2.0, 0.1, 600.0, 0.01);
@@ -390,6 +401,22 @@ State* build() {
 	it.outline_inner = b.track(L"輪郭::中の開始", 100.0, 0.0, 100.0, 0.1);
 	b.hide(L"輪郭::太さ", L"輪郭::オン", Op::EQUAL, 0);
 	b.hide(L"輪郭::中の開始", L"輪郭::オン", Op::EQUAL, 0);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 手描き（S15）：クレヨンで塗るように、1本の線が行ったり来たりしながら埋める
+	b.add<FILTER_ITEM_GROUP>(L"手描き", false);
+	it.stroke_on = b.add<FILTER_ITEM_CHECK>(L"手描き::オン", false);
+	it.stroke_width = b.track(L"手描き::線の太さ", 14.0, 1.0, 500.0, 0.1);
+	it.stroke_gap = b.track(L"手描き::間隔", 110.0, 10.0, 500.0, 0.1);
+	it.stroke_angle = b.track(L"手描き::向き", -55.0, -kAngleRange, kAngleRange, 0.1);
+	it.stroke_rough = b.track(L"手描き::乱れ", 40.0, 0.0, 100.0, 0.1);
+	it.stroke_grain = b.track(L"手描き::かすれ", 50.0, 0.0, 100.0, 0.1, L"なし");
+	it.stroke_settle = b.add<FILTER_ITEM_CHECK>(L"手描き::すき間を後で埋める", true);
+	it.stroke_seed = b.track(L"手描き::シード", 0.0, 0.0, kSeedMax, 1.0);
+	for (LPCWSTR target : { L"手描き::線の太さ", L"手描き::間隔", L"手描き::向き", L"手描き::乱れ", L"手描き::かすれ", L"手描き::すき間を後で埋める", L"手描き::シード" })
+		b.hide(target, L"手描き::オン", Op::EQUAL, 0);
 
 	b.reset_button();
 
@@ -474,6 +501,7 @@ State* build() {
 		LPCWSTR sep = b.name(g);
 		b.add<FILTER_ITEM_SEPARATOR>(sep);
 
+		f.on = b.add<FILTER_ITEM_CHECK>(n(L"オン"), true);	// S15
 		LPCWSTR mode = n(L"塗り方");
 		f.mode = b.add<FILTER_ITEM_SELECT>(mode, k == 1 ? kFillOriginal : kFillColor, g_fill_mode_list);
 		LPCWSTR color = n(L"色");
@@ -511,6 +539,19 @@ State* build() {
 		b.hide(tile, mode, Op::NOT_EQUAL, kFillLayer);
 		if (k >= 2) b.hide_after(sep, L"塗りの数", Op::LESS, k);
 	}
+	// 重ねる順の入れ替え（S15）。ボタンは隠せないので、いつも出ている
+	b.add<FILTER_ITEM_SEPARATOR>(L"重ねる順");
+	it.move_fill = b.add<FILTER_ITEM_SELECT>(L"重ねる順::動かす塗り", 1, g_move_fill_list);
+	b.add<FILTER_ITEM_BUTTON>(L"1つ上に重ねる", &buttons::on_fill_up);
+	b.add<FILTER_ITEM_BUTTON>(L"1つ下に重ねる", &buttons::on_fill_down);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 絵の切りかえ（S15）：塗られた所から、別のレイヤーの絵に変わる
+	b.add<FILTER_ITEM_GROUP>(L"絵の切りかえ", false);
+	it.switch_layer = b.track(L"切りかえ::次の絵のレイヤー", 0.0, 0.0, 1000.0, 1.0, L"なし");
+	it.switch_base = b.add<FILTER_ITEM_SELECT>(L"切りかえ::元の絵", kSwitchErase, g_switch_base_list);
 
 	b.reset_button();
 
@@ -535,6 +576,38 @@ State* build() {
 	it.light_streak_lines = b.add<FILTER_ITEM_SELECT>(L"光::筋の数", 1, g_streak_list);
 	it.light_seed = b.track(L"光::シード", 0.0, 0.0, kSeedMax, 1.0);
 	b.hide(L"光::光の色", L"光::光の色の種類", Op::NOT_EQUAL, kTintColor);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// 先端の粒（S15）：塗りが進んだ所から、しずく・火花・紙ふぶきが飛ぶ
+	b.add<FILTER_ITEM_GROUP>(L"先端の粒", false);
+	it.grain_amount = b.track(L"粒::量", 0.0, 0.0, 500.0, 0.1, L"なし");
+	it.grain_kind = b.add<FILTER_ITEM_SELECT>(L"粒::種類", kGrainDrop, g_grain_kind_list);
+	it.grain_size = b.track(L"粒::大きさ", 6.0, 0.5, 200.0, 0.1);
+	it.grain_distance = b.track(L"粒::飛ぶ距離", 60.0, 0.0, 2000.0, 0.1);
+	it.grain_fall = b.track(L"粒::落ちる距離", 60.0, -2000.0, 2000.0, 0.1);
+	it.grain_life = b.track(L"粒::寿命", 0.8, 0.05, 30.0, 0.01);
+	it.grain_spread = b.track(L"粒::広がり", 90.0, 0.0, 360.0, 0.1);
+	it.grain_tint = b.add<FILTER_ITEM_SELECT>(L"粒::色の種類", kGrainFill, g_grain_tint_list);
+	it.grain_color = b.add<FILTER_ITEM_COLOR>(L"粒::色", 0, PIXEL_RGBA(255, 176, 48, 255));
+	it.grain_seed = b.track(L"粒::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.hide(L"粒::色", L"粒::色の種類", Op::NOT_EQUAL, kGrainColor);
+
+	b.reset_button();
+
+	//------------------------------------------------------------------
+	// かけら（S15）：小さく割れたかけらごとに、開きながら・飛んできながら出る
+	b.add<FILTER_ITEM_GROUP>(L"かけら", false);
+	it.shard_size = b.track(L"かけら::大きさ", 0.0, 0.0, 1000.0, 0.1, L"なし");
+	it.shard_shape = b.add<FILTER_ITEM_SELECT>(L"かけら::形", kShardCrack, g_shard_shape_list);
+	it.shard_motion = b.add<FILTER_ITEM_SELECT>(L"かけら::動き", kShardOpen, g_shard_motion_list);
+	it.shard_width = b.track(L"かけら::幅", 120.0, 1.0, 5000.0, 0.1);
+	it.shard_distance = b.track(L"かけら::飛ぶ距離", 80.0, 0.0, 2000.0, 0.1);
+	it.shard_spin = b.track(L"かけら::回転", 90.0, 0.0, 3600.0, 0.1);
+	it.shard_vary = b.track(L"かけら::ばらつき", 50.0, 0.0, 100.0, 0.1);
+	it.shard_seed = b.track(L"かけら::シード", 0.0, 0.0, kSeedMax, 1.0);
+	b.hide(L"かけら::飛ぶ距離", L"かけら::動き", Op::NOT_EQUAL, kShardFly);
 
 	b.reset_button();
 
