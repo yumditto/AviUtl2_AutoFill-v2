@@ -48,9 +48,6 @@ struct Look {
 	int shard_shape = ui::kShardCrack, shard_motion = ui::kShardOpen;
 	double grain_amount = 0.0, grain_size = 6.0, grain_distance = 60.0, grain_fall = 60.0, grain_life = 0.8, grain_spread = 90.0;
 	int grain_kind = ui::kGrainDrop, grain_tint = ui::kGrainFill;
-	// S16
-	int exit_kind = ui::kExitNone, exit_ease = ui::kEaseLinear;
-	double exit_length = 1.0, exit_power = 3.0;
 };
 
 struct Preset {

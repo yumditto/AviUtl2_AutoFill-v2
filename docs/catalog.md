@@ -15,7 +15,7 @@
 - ロゴからロゴへ、塗りで切りかえる
 - イラストを、色の境目で分けて、色ごとに塗る
 - オブジェクトの終わりに合わせて、自動で消える
-- プリセット55種類
+- プリセット37種類
 
 ![プリセットの一覧](https://raw.githubusercontent.com/yumditto/AviUtl2_AutoFill-v2/main/docs/images/presets.png)
 
