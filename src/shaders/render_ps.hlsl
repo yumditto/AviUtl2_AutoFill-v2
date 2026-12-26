@@ -157,17 +157,18 @@ float tip_cover(float c, float2 xy) {
 	return soft_of((r - d) * size);
 }
 
-// 帯の被覆率（帯の和 × 退場で残っている分）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
+// 帯1本の被覆率。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
+float one_band(float2 band, float T, float F, float e, float n, float2 xy) {
+	float d = (band.x - T) * F + e + n;
+	float front = tip_width > 0.0 ? tip_cover(d / tip_width, xy) : edge_of(d);
+	float back = band.y > -1e29 ? edge_of((band.y - T) * F - e + n) : 0.0;
+	if (line_width > 0.0) back = edge_of(d - line_width);
+	return front * (1.0 - back);
+}
+// 帯の被覆率（帯の和 × 退場で残っている分）
 float band_cover(int id, float T, float F, float e, float n, float2 xy) {
 	float c = 0.0;
-	for (int k = 0; k < band_count; k++) {
-		float2 band = band_at(k, id);
-		float d = (band.x - T) * F + e + n;
-		float front = tip_width > 0.0 ? tip_cover(d / tip_width, xy) : edge_of(d);
-		float back = band.y > -1e29 ? edge_of((band.y - T) * F - e + n) : 0.0;
-		if (line_width > 0.0) back = edge_of(d - line_width);
-		c = max(c, front * (1.0 - back));
-	}
+	for (int k = 0; k < band_count; k++) c = max(c, one_band(band_at(k, id), T, F, e, n, xy));
 	// 退場（S16）：通った所を消す。消える先端も、出るときと同じ見た目（網点・ぼかし・縁取り）にする
 	float gone = t_out;
 	if (part_on != 0) gone = part_value(parts.Load(int3(id, part_row + band_count, 0)).rg, t_scale);
@@ -226,6 +227,27 @@ float4 gradient_at(float u) {
 	return lerp(table.Load(int3(i, grad_row, 0)), table.Load(int3(i + 1, grad_row, 0)), w);
 }
 
+// 繰り返しの帯があるグラデーション（S17）：帯ごとに、色を最初から始める。新しい帯ほど上に重ねる（乗算済み）
+//   軌跡：その帯が塗られてからの秒。フィット：その帯の先端から、いちばん早く塗られた所まで
+float4 wave_color(Clock now, float T, float F, float n, float2 xy) {
+	float4 o = float4(0, 0, 0, 0);
+	bool first = true;
+	float d = max(duration, 1e-4);
+	float age = now.sec - sec_of(T * now.sec_k);
+	float tip0 = min(now.t, now.t_max) - min(band_at(0, now.id).x, now.t_max);	// 今の先端と、1本目の帯の先端の差（開始の分）
+	for (int k = 0; k < band_count; k++) {
+		float2 band = band_at(k, now.id);
+		if (band.x > -1e29) {
+			float tf = min(band.x, now.t_max) + tip0;
+			float u = mapping == 0 ? age / d - float(k) : (tf > now.t_min ? (tf - T) / (tf - now.t_min) : 1.0);
+			float4 g = saturate(gradient_at(saturate(u)));
+			g = float4(g.rgb * g.a, g.a);
+			o = first ? g : lerp(o, g, one_band(band, T, F, grow, n, xy));
+			first = false;
+		}
+	}
+	return o;
+}
 // 塗りの色（乗算済み）。al = 形のアルファ、q = 読む位置、w・h = 画像の大きさ
 // 途中で return すると fxc が「未初期化」と言う（X4000）ので、最後の1つだけにする
 float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int2 origin, int w, int h) {
@@ -340,7 +362,9 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	Clock now = clock_of(as);
 	float2 xy = pos.xy - float2(float(w), float(h)) * 0.5;
 	float4 o = fill_color(now, cs, T, al, q, origin, w, h);
-	float cover = band_cover(now.id, T, F, grow, tip_shift(float2(q) + 0.5), xy);
+	float shift = tip_shift(float2(q) + 0.5);
+	if (fill_mode == 2 && band_count > 1 && mapping != 1) o = wave_color(now, T, F, shift, xy) * al;
+	float cover = band_cover(now.id, T, F, grow, shift, xy);
 	if (switch_on >= 2) {
 		Border b = soft_border(q, now.id, xy);
 		if (b.on) {

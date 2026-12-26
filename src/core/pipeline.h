@@ -15,6 +15,7 @@
 #include "core/image.h"
 #include "core/parts.h"
 #include "core/resample.h"
+#include "core/seed_trail.h"
 #include "core/seeds.h"
 #include "core/shards.h"
 #include "core/speed_map.h"
@@ -84,6 +85,14 @@ struct ArrivalInput {
 	std::vector<Trail> trails;
 	// 乱流ノイズに移動を付けたときの、時刻ごとの設定。空なら turbulence を使う
 	std::vector<TurbulenceFrame> turbulence_frames;
+	// S17。どれも、空なら移動なし
+	std::vector<SeedFrame> seed_frames;		   // ノイズ・明るさ・辺（一方向）の始点。noise・value_*・edge_angle の代わりに使う
+	std::vector<PoseFrame> source_poses;	   // レイヤー始点の置き方。このとき layer_value は、置き直す前の値
+	std::vector<MapFrame> map_frames;		   // 境界で減速・形に沿う流れ
+	bool move_border = false, move_flow = false;  // map_frames の、どちらに移動があるか
+	std::vector<PoseFrame> map_poses;		   // 速度マップのレイヤーの置き方。このとき map_layer は、置き直す前の値
+	Placement map_place;					   // 今のフレームの置き方（確認表示用。map_poses があるときだけ）
+	std::vector<InfluenceFrame> influence_frames;
 	bool trail_ratio = false;	 // 時刻が割合 u（進行度・時間の進め方）。「100%の t」が決まるまで繰り返し解く
 	double trail_soft = 0.0;	 // 100%の t = 見えている所の T の最大 + これ（px）
 

@@ -10,6 +10,7 @@
 #include "core/ease.h"
 #include "core/hash.h"
 #include "core/loop_time.h"
+#include "layers.h"
 #include "log.h"
 
 namespace af2 {
@@ -348,39 +349,68 @@ const std::vector<double>* moving_track(FILTER_PROC_VIDEO* v, EffectData* d, con
 	return c.moving && c.values.size() >= 2 ? &c.values : nullptr;
 }
 
+// 変わった量 way（足していった物）が同じくらいになるように、多くて most 個を選ぶ（間は直線でつなぐ）。最初と最後は必ず入る
+std::vector<size_t> pick_keys(const std::vector<double>& way, int most, double least) {
+	std::vector<size_t> out;
+	const double gap = std::max(way.back() / (most - 1), least);
+	double next = 0.0;
+	for (size_t f = 0; f < way.size(); f++) {
+		if (way[f] < next && f + 1 < way.size()) continue;
+		out.push_back(f);
+		next = way[f] + gap;
+	}
+	return out;
+}
+
 } // namespace
 
-Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const FrameClock& clock, const std::function<double(double)>& sec_to_t) {
+Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const FrameClock& clock, const std::function<double(double)>& sec_to_t, double delay) {
 	Motion out;
-	const bool points = s.source == ui::kSourcePoints, turbulence = s.map_turbulence;
 	// 進行度が止まっているときは時間が流れないので、今のフレームの状態で計算する
-	if (!s.trail || (!points && !turbulence) || (s.drive == ui::kDriveProgress && !clock.per_full)) return out;
+	if (!s.trail || (s.drive == ui::kDriveProgress && !clock.per_full)) return out;
 	const auto& ui = ui::items();
 	const std::string sections = sections_key(v);
+	using Track = const std::vector<double>*;
+	auto read = [&](bool on, const FILTER_ITEM_TRACK* item) -> Track { return on ? moving_track(v, d, item, sections) : nullptr; };
+	// 始点
+	const bool points = s.source == ui::kSourcePoints, noise = s.source == ui::kSourceNoise, bright = s.source == ui::kSourceBrightness;
 	struct PointTracks {
-		const std::vector<double>*x = nullptr, *y = nullptr, *radius = nullptr;
-		bool any() const { return x || y || radius; }
+		Track x = nullptr, y = nullptr, radius = nullptr, delay = nullptr;
+		bool any() const { return x || y || radius || delay; }
 	} tracks[ui::kMaxPoints];
 	bool move_points = false;
 	for (int k = 0; k < s.point_count && points; k++) {
 		const auto& u = ui.point[k];
-		tracks[k] = PointTracks{ moving_track(v, d, u.x, sections), moving_track(v, d, u.y, sections), moving_track(v, d, u.radius, sections) };
+		tracks[k] = PointTracks{ read(true, u.x), read(true, u.y), read(true, u.radius), read(true, u.delay) };
 		move_points = move_points || tracks[k].any();
 	}
-	const std::vector<double>*complexity = nullptr, *evolution = nullptr, *scale = nullptr, *brightness = nullptr, *contrast = nullptr;
-	if (turbulence) {
-		complexity = moving_track(v, d, ui.turb_complexity, sections);
-		evolution = moving_track(v, d, ui.turb_evolution, sections);
-		scale = moving_track(v, d, ui.turb_scale, sections);
-		brightness = moving_track(v, d, ui.turb_brightness, sections);
-		contrast = moving_track(v, d, ui.turb_contrast, sections);
-	}
-	const bool move_map = complexity || evolution || scale || brightness || contrast;
-	if (!move_points && !move_map) return out;
+	const Track n_duration = read(noise, ui.noise_duration), n_complexity = read(noise, ui.noise_complexity), n_evolution = read(noise, ui.noise_evolution),
+				n_scale = read(noise, ui.noise_scale), n_x = read(noise, ui.noise_x), n_y = read(noise, ui.noise_y), n_contrast = read(noise, ui.noise_contrast);
+	const Track v_duration = read(bright, ui.value_duration), v_contrast = read(bright, ui.value_contrast);
+	const Track angle = read(s.source == ui::kSourceEdge && s.edge_kind == ui::kEdgeDirection, ui.edge_angle);
+	const bool move_seeds = n_duration || n_complexity || n_evolution || n_scale || n_x || n_y || n_contrast || v_duration || v_contrast || angle;
+	// 速度マップ
+	const Track t_complexity = read(s.map_turbulence, ui.turb_complexity), t_evolution = read(s.map_turbulence, ui.turb_evolution),
+				t_scale = read(s.map_turbulence, ui.turb_scale), t_brightness = read(s.map_turbulence, ui.turb_brightness),
+				t_contrast = read(s.map_turbulence, ui.turb_contrast);
+	const bool move_turbulence = t_complexity || t_evolution || t_scale || t_brightness || t_contrast;
+	const Track b_blur = read(s.map_border, ui.map_border_blur), b_erode = read(s.map_border, ui.map_border_erode);
+	const bool edges = s.map_flow && s.flow.outline == Outline::Edges;
+	const Track f_threshold = read(s.map_flow, ui.flow_threshold), f_smooth = read(edges, ui.flow_smoothness), f_lines = read(s.map_flow, ui.flow_lines),
+				f_width = read(s.map_flow, ui.flow_line_width), f_inset = read(s.map_flow, ui.flow_inset), f_soft = read(s.map_flow, ui.flow_softness);
+	const bool move_border = b_blur || b_erode, move_flow = f_threshold || f_smooth || f_lines || f_width || f_inset || f_soft;
+	const Track influence = read(s.map_border || s.map_flow || s.map_turbulence || s.map_layer > 0 || s.map_image, ui.map_influence);
+	// 別のレイヤーの位置
 	const double fps = fps_of(v);
+	const bool screen = s.layer_place == ui::kPlaceScreen;
+	const std::vector<Placement>* source_pose = s.source == ui::kSourceLayer ? layer_poses(v, d, kLayerSource, s.layer, screen, fps) : nullptr;
+	const std::vector<Placement>* map_pose = layer_poses(v, d, kLayerSpeedMap, s.map_layer, screen, fps);
+	if (!move_points && !move_seeds && !move_turbulence && !move_border && !move_flow && !influence && !source_pose && !map_pose) return out;
+
 	// 使うのは100%になるまでと、ループの1周期の中だけ
+	const int total = std::max(v->object->frame_total, 1);
 	std::vector<double> time;
-	for (int f = 0; f < std::max(v->object->frame_total, 1); f++) {
+	for (int f = 0; f < total; f++) {
 		const double sec = f / fps;
 		if (f > 0 && s.loop != ui::kLoopNone && sec > s.loop_period) break;
 		const double t = clock.t_at(sec, 1.0);
@@ -389,12 +419,15 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 	}
 	const size_t n = time.size();
 	out.ratio = clock.per_full;
+	auto when = [&](double t) { return out.ratio ? TrailTime{ 0.0, t } : TrailTime{ t, 0.0 }; };
 	auto at = [n](const std::vector<double>* track, double fixed, double frame) {
 		if (!track) return fixed;
 		const double x = std::clamp(frame, 0.0, static_cast<double>(std::min(n, track->size()) - 1));
 		const size_t i = static_cast<size_t>(x), j = std::min(i + 1, track->size() - 1);
 		return (*track)[i] + ((*track)[j] - (*track)[i]) * (x - static_cast<double>(i));
 	};
+	auto whole = [&](Track track, int fixed, double frame) { return static_cast<int>(std::lround(at(track, fixed, frame))); };
+	auto differ = [](double a, double b, double unit) { return std::abs(a - b) / unit; };
 	if (move_points) {
 		for (int k = 0; k < s.point_count; k++) {
 			const auto& p = s.points[k];
@@ -405,8 +438,15 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 				trail.push_back(TrailPoint{ p.x, p.y, p.radius, sec_to_t(p.delay), 0.0 });
 				continue;
 			}
-			// 遅延のある点は、その時にいる所から始まる
-			const double first = std::min(p.delay * fps, static_cast<double>(n - 1));
+			// 遅延のある点は、その時にいる所から始まる。遅延が動くときは、時刻が遅延に追いついた所から
+			double first = std::min(p.delay * fps, static_cast<double>(n - 1));
+			if (u.delay) {
+				auto rest = [&](size_t f) { return static_cast<double>(f) - at(u.delay, p.delay, static_cast<double>(f)) * fps; };
+				size_t f = 0;
+				while (f + 1 < n && rest(f) < 0.0) f++;
+				first = static_cast<double>(f);
+				if (f > 0 && rest(f) >= 0.0) first -= rest(f) / (rest(f) - rest(f - 1));
+			}
 			auto add = [&](double frame) {
 				const size_t i = static_cast<size_t>(frame), j = std::min(i + 1, n - 1);
 				const double t = time[i] + (time[j] - time[i]) * (frame - static_cast<double>(i));
@@ -416,21 +456,52 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 			for (size_t f = static_cast<size_t>(first) + 1; f < n; f++) add(static_cast<double>(f));
 		}
 	}
-	if (move_map && n >= 2) {
+	if (n < 2) return out;
+	if (move_seeds) {
+		std::vector<SeedFrame> all;
+		std::vector<double> way(1, 0.0);
+		for (size_t i = 0; i < n; i++) {
+			const double f = static_cast<double>(i);
+			SeedFrame q;
+			q.at = when(time[i]);
+			q.noise = s.noise;
+			q.noise.duration = std::max(at(n_duration, s.noise.duration, f), 0.0);
+			q.noise.complexity = whole(n_complexity, s.noise.complexity, f);
+			q.noise.evolution = at(n_evolution, s.noise.evolution, f);
+			q.noise.scale = std::max(at(n_scale, s.noise.scale, f), 1.0);
+			q.noise.offset_x = at(n_x, s.noise.offset_x, f);
+			q.noise.offset_y = at(n_y, s.noise.offset_y, f);
+			q.noise.contrast = at(n_contrast, s.noise.contrast, f);
+			q.value_duration = std::max(at(v_duration, s.value_duration, f), 0.0);
+			q.value_contrast = std::max(at(v_contrast, s.value_contrast, f), 0.0);
+			q.edge_angle = at(angle, s.edge_angle, f);
+			if (i > 0) {
+				const SeedFrame& b = all.back();
+				way.push_back(way.back() + differ(q.noise.evolution, b.noise.evolution, 360.0) + std::abs(std::log(q.noise.scale / b.noise.scale)) * 2.0 +
+							  std::hypot(q.noise.offset_x - b.noise.offset_x, q.noise.offset_y - b.noise.offset_y) / q.noise.scale * 2.0 +
+							  differ(q.noise.contrast, b.noise.contrast, 200.0) + differ(q.noise.complexity, b.noise.complexity, 2.0) +
+							  differ(q.noise.duration, b.noise.duration, 2.0) + differ(q.value_duration, b.value_duration, 2.0) +
+							  differ(q.value_contrast, b.value_contrast, 200.0) + differ(q.edge_angle, b.edge_angle, 45.0));
+			}
+			all.push_back(q);
+		}
+		for (size_t i : pick_keys(way, 64, 0.03)) out.seeds.push_back(all[i]);
+	}
+	if (move_turbulence) {
 		std::vector<TurbulenceFrame> all;
 		std::vector<double> way(1, 0.0);  // 模様が変わった量（足していった物）
-		for (size_t f = 0; f < n; f++) {
-			const double frame = static_cast<double>(f);
+		for (size_t i = 0; i < n; i++) {
+			const double f = static_cast<double>(i);
 			TurbulenceFrame q;
-			q.t = out.ratio ? 0.0 : time[f];
-			q.u = out.ratio ? time[f] : 0.0;
+			q.t = out.ratio ? 0.0 : time[i];
+			q.u = out.ratio ? time[i] : 0.0;
 			q.params = s.turbulence;
-			q.params.complexity = static_cast<int>(std::lround(at(complexity, s.turbulence.complexity, frame)));
-			q.params.evolution = at(evolution, s.turbulence.evolution, frame);
-			q.params.scale = std::max(at(scale, s.turbulence.scale, frame), 1.0);
-			q.params.brightness = brightness ? at(brightness, 0.0, frame) / 100.0 : s.turbulence.brightness;
-			q.params.contrast = at(contrast, s.turbulence.contrast, frame);
-			if (f > 0) {
+			q.params.complexity = whole(t_complexity, s.turbulence.complexity, f);
+			q.params.evolution = at(t_evolution, s.turbulence.evolution, f);
+			q.params.scale = std::max(at(t_scale, s.turbulence.scale, f), 1.0);
+			q.params.brightness = t_brightness ? at(t_brightness, 0.0, f) / 100.0 : s.turbulence.brightness;
+			q.params.contrast = at(t_contrast, s.turbulence.contrast, f);
+			if (i > 0) {
 				const auto& b = all.back().params;
 				way.push_back(way.back() + std::abs(q.params.evolution - b.evolution) / 360.0 + std::abs(std::log(q.params.scale / b.scale)) * 2.0 +
 							  std::abs(q.params.brightness - b.brightness) + std::abs(q.params.contrast - b.contrast) / 200.0 +
@@ -438,31 +509,111 @@ Motion read_motion(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const
 			}
 			all.push_back(q);
 		}
-		// 変わる量が同じになるように、多くて40枚だけ残す（間は直線でつなぐ）
-		const double gap = std::max(way.back() / 39.0, 0.08);
-		double next = 0.0;
-		for (size_t f = 0; f < n; f++) {
-			if (way[f] < next && f + 1 < n) continue;
-			out.turbulence.push_back(all[f]);
-			next = way[f] + gap;
-		}
+		for (size_t i : pick_keys(way, 40, 0.08)) out.turbulence.push_back(all[i]);
 	}
+	if (move_border || move_flow) {
+		out.move_border = move_border;
+		out.move_flow = move_flow;
+		std::vector<MapFrame> all;
+		std::vector<double> way(1, 0.0);
+		for (size_t i = 0; i < n; i++) {
+			const double f = static_cast<double>(i);
+			MapFrame q;
+			q.at = when(time[i]);
+			q.border = BorderSlowParams{ at(b_blur, s.border_slow.blur, f), at(b_erode, s.border_slow.erode, f) };
+			q.flow = s.flow;
+			if (f_threshold) q.flow.threshold = at(f_threshold, 0.0, f) / 100.0;
+			q.flow.smoothness = at(f_smooth, s.flow.smoothness, f);
+			q.flow.lines = whole(f_lines, s.flow.lines, f);
+			if (f_width) q.flow.line_width = at(f_width, 0.0, f) / 100.0;
+			q.flow.inset = at(f_inset, s.flow.inset, f);
+			if (f_soft) q.flow.softness = at(f_soft, 0.0, f) / 100.0;
+			if (i > 0) {
+				const MapFrame& b = all.back();
+				way.push_back(way.back() + differ(q.border.blur, b.border.blur, 40.0) + differ(q.border.erode, b.border.erode, 20.0) +
+							  differ(q.flow.threshold, b.flow.threshold, 0.5) + differ(q.flow.smoothness, b.flow.smoothness, 10.0) + differ(q.flow.lines, b.flow.lines, 2.0) +
+							  differ(q.flow.line_width, b.flow.line_width, 0.5) + differ(q.flow.inset, b.flow.inset, 20.0) + differ(q.flow.softness, b.flow.softness, 0.5));
+			}
+			all.push_back(q);
+		}
+		for (size_t i : pick_keys(way, 32, 0.08)) out.maps.push_back(all[i]);
+	}
+	if (influence)
+		for (size_t i = 0; i < n; i++) out.influence.push_back(InfluenceFrame{ when(time[i]), at(influence, s.map_influence, static_cast<double>(i)) });
+	auto poses = [&](const std::vector<Placement>* place, std::vector<PoseFrame>& to) {
+		if (!place) return;
+		for (int f = 0; f < total; f++) {
+			// 画面のフレーム g に、このオブジェクトの時計は f − 遅延。逆再生では、画面のフレームが逆から来る
+			const double sec = f / fps - delay;
+			if (sec > 0.0 && std::ceil(sec * fps - 1e-6) >= static_cast<double>(n)) break;
+			const int g = s.reverse ? total - 1 - f : f;
+			to.push_back(PoseFrame{ when(clock.t_at(std::max(sec, 0.0), 1.0)), (*place)[static_cast<size_t>(g)] });
+		}
+	};
+	poses(source_pose, out.source_poses);
+	poses(map_pose, out.map_poses);
 	return out;
 }
 
-uint64_t motion_hash(const Motion& m, bool points) {
+namespace {
+
+void add_time(Hasher& h, const TrailTime& at) {
+	h.add(at.t);
+	h.add(at.u);
+}
+void add_poses(Hasher& h, const std::vector<PoseFrame>& poses) {
+	h.add(poses.size());
+	for (const PoseFrame& f : poses) {
+		add_time(h, f.at);
+		const double value[7] = { f.place.on ? 1.0 : 0.0, f.place.m[0], f.place.m[1], f.place.m[2], f.place.m[3], f.place.x, f.place.y };
+		h.add(value);
+	}
+}
+
+} // namespace
+
+uint64_t source_motion_hash(const Motion& m) {
 	Hasher h(5);
 	h.add(m.ratio);
-	if (points) {
-		for (const Trail& trail : m.trails) {
-			h.add(trail.size());
-			h.add_bytes(trail.data(), trail.size() * sizeof(TrailPoint));  // 倍精度の数だけなので、隙間は無い
-		}
-	} else {
-		for (const TurbulenceFrame& f : m.turbulence) {
-			const double value[7] = { f.t, f.u, f.params.evolution, f.params.scale, f.params.brightness, f.params.contrast, static_cast<double>(f.params.complexity) };
-			h.add(value);
-		}
+	h.add(m.trails.size());
+	for (const Trail& trail : m.trails) {
+		h.add(trail.size());
+		h.add_bytes(trail.data(), trail.size() * sizeof(TrailPoint));  // 倍精度の数だけなので、隙間は無い
+	}
+	h.add(m.seeds.size());
+	for (const SeedFrame& f : m.seeds) {
+		add_time(h, f.at);
+		const NoiseSeedParams& p = f.noise;
+		const double value[11] = { p.duration, static_cast<double>(p.complexity), p.evolution, p.scale, p.offset_x, p.offset_y, p.contrast, static_cast<double>(p.seed),
+								   f.value_duration, f.value_contrast, f.edge_angle };
+		h.add(value);
+	}
+	add_poses(h, m.source_poses);
+	return h.value();
+}
+
+uint64_t map_motion_hash(const Motion& m) {
+	Hasher h(6);
+	h.add(m.ratio);
+	h.add(m.turbulence.size());
+	for (const TurbulenceFrame& f : m.turbulence) {
+		const double value[8] = { f.t, f.u, f.params.evolution, f.params.scale, f.params.brightness, f.params.contrast, static_cast<double>(f.params.complexity), static_cast<double>(f.params.seed) };
+		h.add(value);
+	}
+	h.add(m.maps.size());
+	h.add(m.move_border);
+	h.add(m.move_flow);
+	for (const MapFrame& f : m.maps) {
+		add_time(h, f.at);
+		const FlowParams& p = f.flow;
+		const double value[10] = { f.border.blur, f.border.erode, static_cast<double>(p.outline), p.threshold, p.smoothness, static_cast<double>(p.lines), p.line_width, p.inset, p.softness, p.invert ? 1.0 : 0.0 };
+		h.add(value);
+	}
+	add_poses(h, m.map_poses);
+	h.add(m.influence.size());
+	for (const InfluenceFrame& f : m.influence) {
+		add_time(h, f.at);
+		h.add(f.influence);
 	}
 	return h.value();
 }

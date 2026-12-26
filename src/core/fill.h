@@ -4,6 +4,8 @@
 #include <functional>
 #include <vector>
 
+#include "core/color_space.h"
+
 namespace af2 {
 
 // グラデーションの色（色はアルファで割っていない値、0〜1。位置は0〜1）
@@ -13,7 +15,8 @@ struct GradientStop {
 };
 
 // 位置の順に並べ、n 個の表にする（1つ = r,g,b,a）。位置が全部同じなら等間隔に並べ直す。色が無ければ白
-void build_gradient_lut(std::vector<GradientStop> stops, int n, std::vector<float>& rgba);
+// space：色をつなぐ色空間（S17）。アルファはいつも直線でつなぐ
+void build_gradient_lut(std::vector<GradientStop> stops, int n, std::vector<float>& rgba, ColorSpace space = ColorSpace::Rgb);
 
 // T（0〜t_scale）→ 塗られた秒 の表。n 個の点で、間は直線でつなぐ
 struct SecTable {

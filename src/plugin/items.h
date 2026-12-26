@@ -30,6 +30,8 @@ enum CharOrderUi { kOrderForward = 0, kOrderBackward = 1, kOrderRandom = 2, kOrd
 enum Outline { kOutlineAlpha = 0, kOutlineEdges = 1 };
 enum FillMode { kFillOriginal = 0, kFillColor = 1, kFillGradient = 2, kFillLayer = 3 };
 enum GradientMapping { kMapTrail = 0, kMapAge = 1, kMapFit = 2 };
+// core/color_space.h の ColorSpace と同じ番号（S17）
+enum GradientSpace { kSpaceRgb = 0, kSpaceLinear = 1, kSpaceOkLab = 2, kSpaceOkLch = 3, kSpaceHsv = 4, kSpaceHsvLong = 5 };
 enum Blend {
 	kBlendNormal = 0, kBlendAdd, kBlendSub, kBlendMul, kBlendScreen, kBlendOverlay,
 	kBlendLighten, kBlendDarken, kBlendDiff, kBlendSilhouette, kBlendStencil
@@ -80,6 +82,7 @@ struct FillItems {
 	FILTER_ITEM_SELECT* mode;
 	FILTER_ITEM_COLOR* color;
 	FILTER_ITEM_COLOR_LIST<kGradientColors>* gradient;
+	FILTER_ITEM_SELECT* space;	   // グラデーションの色空間（S17）
 	FILTER_ITEM_SELECT* mapping;
 	FILTER_ITEM_TRACK* layer;	   // 塗り方「レイヤー」の番号（S9）
 	FILTER_ITEM_CHECK* tile;	   // レイヤーの画像を並べる

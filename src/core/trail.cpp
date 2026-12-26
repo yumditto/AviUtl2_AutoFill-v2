@@ -5,6 +5,7 @@
 
 #include "core/arrival.h"
 #include "core/parallel.h"
+#include "core/resample.h"
 
 namespace af2 {
 
@@ -158,6 +159,8 @@ void trail_edge_speed(const ImageF& t, const Image<int32_t>* part, ImageF& speed
 SpeedMotion::SpeedMotion(int width, int height, const std::vector<TurbulenceFrame>& frames, double influence, int threads)
 	: width_(width), k_(1.5 * influence / 100.0) {
 	// いちばん細かい模様の1/4より粗くならない格子
+	to_time_.assign(1, 1.0f);
+	if (frames.empty()) return;
 	double finest = 1e9;
 	for (const auto& f : frames) finest = std::min(finest, f.params.scale / std::exp2(std::clamp(f.params.complexity, 1, 10) - 1));
 	step_ = std::clamp(std::floor(finest * 0.25), 1.0, 32.0);
@@ -166,21 +169,87 @@ SpeedMotion::SpeedMotion(int width, int height, const std::vector<TurbulenceFram
 	step_ = std::max(step_, std::sqrt(static_cast<double>(width) * height * static_cast<double>(frames.size()) / budget));
 	grid_w_ = static_cast<int>(std::ceil(width / step_)) + 2;
 	const int grid_h = static_cast<int>(std::ceil(height / step_)) + 2;
-	double last = 0.0;
 	for (const auto& f : frames) {
-		ratio_ = ratio_ || f.u != 0.0;
-		// 進行度が戻る所は、いちばん進んだ時刻のまま（時刻の順に並べておく）
-		last = std::max(last, f.t + f.u);
 		ImageF map;
 		turbulence_grid(grid_w_, grid_h, step_, width * 0.5, height * 0.5, f.params, map, threads);
-		if (!at_.empty() && static_cast<float>(last) <= at_.back()) {
-			if (maps_.size() == 1) maps_.back() = std::move(map);  // 始まる前に動いた分
-			continue;
-		}
-		at_.push_back(static_cast<float>(last));
-		maps_.push_back(std::move(map));
+		ratio_ = ratio_ || f.u != 0.0;
+		bool replace = false;
+		if (grid_time_.add(TrailTime{ f.t, f.u }, replace)) maps_.push_back(std::move(map));
+		else if (replace) maps_.back() = std::move(map);
 	}
-	to_time_.assign(1, 1.0f);
+}
+
+bool SpeedMotion::Track::add(const TrailTime& time, bool& replace) {
+	// 進行度が戻る所は、いちばん進んだ時刻のまま（時刻の順に並べておく）
+	last = std::max(last, time.t + time.u);
+	replace = at.size() == 1;
+	if (!at.empty() && static_cast<float>(last) <= at.back()) return false;
+	at.push_back(static_cast<float>(last));
+	return true;
+}
+
+void SpeedMotion::Track::find(float time, size_t& a, size_t& b, float& w) const {
+	const size_t hi = static_cast<size_t>(std::upper_bound(at.begin(), at.end(), time) - at.begin());
+	a = hi == 0 ? 0 : hi - 1;
+	b = std::min(hi, at.size() - 1);
+	w = b > a ? (time - at[a]) / (at[b] - at[a]) : 0.0f;
+}
+
+void SpeedMotion::set_maps(const std::vector<TrailTime>& at, std::vector<Image<uint16_t>> maps) {
+	map_time_ = Track{};
+	full_maps_.clear();
+	for (size_t i = 0; i < at.size(); i++) {
+		ratio_ = ratio_ || at[i].u != 0.0;
+		bool replace = false;
+		if (map_time_.add(at[i], replace)) full_maps_.push_back(std::move(maps[i]));
+		else if (replace) full_maps_.back() = std::move(maps[i]);
+	}
+}
+
+void SpeedMotion::set_influence(const std::vector<InfluenceFrame>& frames) {
+	power_time_ = Track{};
+	powers_.clear();
+	for (const InfluenceFrame& f : frames) {
+		ratio_ = ratio_ || f.at.u != 0.0;
+		const float k = static_cast<float>(1.5 * f.influence / 100.0);
+		bool replace = false;
+		if (power_time_.add(f.at, replace)) powers_.push_back(k);
+		else if (replace) powers_.back() = k;
+	}
+}
+
+void SpeedMotion::set_layer(const ImageF& value, const std::vector<PoseFrame>& frames, int height, double scale) {
+	layer_time_ = Track{};
+	places_.clear();
+	// 縮めて置くときは、先に縮めておく（1px ごとに1回しか読まないので）
+	double shrink = 1e9;
+	for (const PoseFrame& f : frames)
+		if (f.place.on) shrink = std::min(shrink, std::sqrt(std::abs(f.place.m[0] * f.place.m[3] - f.place.m[1] * f.place.m[2])) / scale);
+	const double r = shrink < 1e9 && shrink > 1.25 ? 1.0 / shrink : 1.0;
+	layer_ = r == 1.0 ? value : resize_image(value, scaled_size(value.width, r), scaled_size(value.height, r));
+	const double rx = static_cast<double>(layer_.width) / value.width, ry = static_cast<double>(layer_.height) / value.height;
+	const double cx = width_ * 0.5 - 0.5, cy = height * 0.5 - 0.5;
+	for (const PoseFrame& f : frames) {
+		ratio_ = ratio_ || f.at.u != 0.0;
+		Placement p = f.place;
+		for (int j = 0; j < 4; j++) p.m[j] *= (j < 2 ? rx : ry) / scale;
+		p.x = (p.x + value.width * 0.5) * rx - 0.5 - (p.m[0] * cx + p.m[1] * cy);
+		p.y = (p.y + value.height * 0.5) * ry - 0.5 - (p.m[2] * cx + p.m[3] * cy);
+		bool replace = false;
+		if (layer_time_.add(f.at, replace)) places_.push_back(p);
+		else if (replace) places_.back() = p;
+	}
+}
+
+// レイヤーの外は1（影響なし）
+float SpeedMotion::layer_value(const Placement& p, int x, int y) const {
+	const double qx = p.m[0] * x + p.m[1] * y + p.x, qy = p.m[2] * x + p.m[3] * y + p.y;
+	if (!(qx > -1.0 && qy > -1.0 && qx < layer_.width && qy < layer_.height)) return 1.0f;
+	const int ix = static_cast<int>(std::floor(qx)), iy = static_cast<int>(std::floor(qy));
+	const float fx = static_cast<float>(qx - ix), fy = static_cast<float>(qy - iy);
+	auto at = [&](int i, int j) { return layer_.inside(i, j) ? std::clamp(layer_.at(i, j), 0.0f, 1.0f) : 1.0f; };
+	const float top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * fx, bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * fx;
+	return top + (bottom - top) * fy;
 }
 
 void SpeedMotion::set_full(const std::vector<double>& full, double scale) {
@@ -192,6 +261,8 @@ void SpeedMotion::set_full(const std::vector<double>& full, double scale) {
 size_t SpeedMotion::bytes() const {
 	size_t sum = 0;
 	for (const ImageF& m : maps_) sum += m.pixels.size() * sizeof(float);
+	sum += layer_.pixels.size() * sizeof(float) + places_.size() * sizeof(Placement);
+	for (const auto& m : full_maps_) sum += m.pixels.size() * sizeof(uint16_t);
 	return sum;
 }
 
@@ -199,23 +270,47 @@ float SpeedMotion::factor(int x, int y, float t) const {
 	const size_t i = static_cast<size_t>(y) * static_cast<size_t>(width_) + static_cast<size_t>(x);
 	const size_t p = part_ ? std::min(static_cast<size_t>(part_->pixels[i]), to_time_.size() - 1) : 0;
 	const float time = t * to_time_[p];
-	// 時刻をはさむ2枚
-	const size_t hi = static_cast<size_t>(std::upper_bound(at_.begin(), at_.end(), time) - at_.begin());
-	const size_t a = hi == 0 ? 0 : hi - 1, b = std::min(hi, at_.size() - 1);
-	const float w = b > a ? (time - at_[a]) / (at_[b] - at_[a]) : 0.0f;
-	const float gx = (static_cast<float>(x) + 0.5f) / static_cast<float>(step_), gy = (static_cast<float>(y) + 0.5f) / static_cast<float>(step_);
-	const int ix = static_cast<int>(gx), iy = static_cast<int>(gy);
-	const float fx = gx - static_cast<float>(ix), fy = gy - static_cast<float>(iy);
-	auto read = [&](const ImageF& m) {
-		const float* r0 = &m.pixels[static_cast<size_t>(iy) * static_cast<size_t>(grid_w_) + static_cast<size_t>(ix)];
-		const float* r1 = r0 + grid_w_;
-		const float top = r0[0] + (r0[1] - r0[0]) * fx, bottom = r1[0] + (r1[1] - r1[0]) * fx;
-		return top + (bottom - top) * fy;
-	};
-	float m = read(maps_[a]);
-	if (b > a) m += (read(maps_[b]) - m) * w;
+	size_t a = 0, b = 0;
+	float w = 0.0f, m = 1.0f;
+	if (!maps_.empty()) {
+		grid_time_.find(time, a, b, w);
+		const float gx = (static_cast<float>(x) + 0.5f) / static_cast<float>(step_), gy = (static_cast<float>(y) + 0.5f) / static_cast<float>(step_);
+		const int ix = static_cast<int>(gx), iy = static_cast<int>(gy);
+		const float fx = gx - static_cast<float>(ix), fy = gy - static_cast<float>(iy);
+		auto read = [&](const ImageF& map) {
+			const float* r0 = &map.pixels[static_cast<size_t>(iy) * static_cast<size_t>(grid_w_) + static_cast<size_t>(ix)];
+			const float* r1 = r0 + grid_w_;
+			const float top = r0[0] + (r0[1] - r0[0]) * fx, bottom = r1[0] + (r1[1] - r1[0]) * fx;
+			return top + (bottom - top) * fy;
+		};
+		m = read(maps_[a]);
+		if (b > a) m += (read(maps_[b]) - m) * w;
+	}
+	if (!full_maps_.empty()) {
+		map_time_.find(time, a, b, w);
+		float v = static_cast<float>(full_maps_[a].pixels[i]);
+		if (b > a) v += (static_cast<float>(full_maps_[b].pixels[i]) - v) * w;
+		m *= v / 65535.0f;
+	}
+	double k = k_;
+	if (!places_.empty()) {
+		layer_time_.find(time, a, b, w);
+		Placement p = places_[a];
+		// 消えている時との間は、つながない
+		if (b > a && p.on && places_[b].on) {
+			const Placement& q = places_[b];
+			for (int j = 0; j < 4; j++) p.m[j] += (q.m[j] - p.m[j]) * w;
+			p.x += (q.x - p.x) * w;
+			p.y += (q.y - p.y) * w;
+		}
+		if (p.on) m *= layer_value(p, x, y);
+	}
+	if (!powers_.empty()) {
+		power_time_.find(time, a, b, w);
+		k = powers_[a] + (powers_[b] - powers_[a]) * w;
+	}
 	if (fixed_ && !fixed_->empty()) m *= std::clamp(fixed_->pixels[i], 0.0f, 1.0f);
-	return static_cast<float>(std::exp(-k_ * (1.0 - m)));
+	return static_cast<float>(std::exp(-k * (1.0 - m)));
 }
 
 void motion_speed(const ImageF& base, const SpeedMotion& motion, const ImageF& t, ImageF& out, int threads) {

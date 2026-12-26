@@ -582,6 +582,44 @@ TEST(gradient_lut_sorts_and_interpolates) {
 	CHECK(lut[0] == 1.0f && lut[3] == 1.0f);
 }
 
+TEST(gradient_color_spaces) {
+	using af2::ColorSpace;
+	const float red[3] = { 1, 0, 0 }, blue[3] = { 0, 0, 1 }, white[3] = { 1, 1, 1 }, green[3] = { 0, 1, 0 };
+	float c[3];
+	for (int s = 0; s < 6; s++) {
+		const auto space = static_cast<ColorSpace>(s);
+		// 端は元の色のまま、間は0〜1に収まり、急に変わらない（近い色どうし）
+		af2::mix_color(space, red, blue, 0.0f, c);
+		CHECK(c[0] == 1.0f && c[1] == 0.0f && c[2] == 0.0f);
+		af2::mix_color(space, red, blue, 1.0f, c);
+		CHECK(c[0] == 0.0f && c[1] == 0.0f && c[2] == 1.0f);
+		float before[3] = { 1, 0, 0 };
+		for (int i = 1; i <= 400; i++) {
+			af2::mix_color(space, red, blue, i / 400.0f, c);
+			for (int j = 0; j < 3; j++) {
+				CHECK(c[j] >= 0.0f && c[j] <= 1.0f && std::abs(c[j] - before[j]) < 0.06f);
+				before[j] = c[j];
+			}
+		}
+		// 同じ色を混ぜても変わらない。白から色へは、余計な色が付かない
+		const float some[3] = { 0.2f, 0.6f, 0.9f };
+		af2::mix_color(space, some, some, 0.4f, c);
+		for (int j = 0; j < 3; j++) CHECK(std::abs(c[j] - some[j]) < 2e-3f);
+		af2::mix_color(space, white, red, 0.5f, c);
+		CHECK(c[0] > 0.95f && std::abs(c[1] - c[2]) < 0.2f);
+	}
+	af2::mix_color(ColorSpace::Linear, red, blue, 0.5f, c);
+	CHECK(std::abs(c[0] - 0.7354f) < 1e-3f && c[1] == 0.0f);
+	// HSV：赤 → 青は紫を通る。遠回りは緑を通る
+	af2::mix_color(ColorSpace::Hsv, red, blue, 0.5f, c);
+	CHECK(c[0] > 0.99f && c[1] < 0.01f && c[2] > 0.99f);
+	af2::mix_color(ColorSpace::HsvLong, red, blue, 0.5f, c);
+	CHECK(c[0] < 0.01f && c[1] > 0.99f && c[2] < 0.01f);
+	// OKLab：赤 → 緑の真ん中（別の実装の値と比べる）
+	af2::mix_color(ColorSpace::OkLab, red, green, 0.5f, c);
+	CHECK(std::abs(c[0] - 0.8163f) < 1e-3f && std::abs(c[1] - 0.6604f) < 1e-3f);
+}
+
 TEST(sec_table_inverts_speed) {
 	af2::SpeedTable table;
 	table.build_constant(200.0, 30.0, 1.0, 400);
@@ -2125,6 +2163,121 @@ TEST(digest_finds_changes) {
 		af2::digest_image(other.data(), w, h, false, b);
 		CHECK(a != b);
 	}
+}
+
+// S17：止まっている設定を何フレーム分渡しても、移動なしの始点と同じ時刻になる
+TEST(moving_seeds_match_still_seeds) {
+	const int w = 90, h = 60;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	in.source_value = af2::ImageF(w, h, 0.0f);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			in.alpha.at(x, y) = (x > 5 && x < 40 && y > 8) || (x > 52 && x < 84 && y < 50) ? 1.0f : 0.0f;
+			in.source_value.at(x, y) = static_cast<float>((x * 3 + y * 5) % 97) / 97.0f;
+		}
+	in.sec_to_t = [](double s) { return s * 30.0; };
+	in.noise.scale = 40.0;
+	in.edge_angle = 30.0;
+	std::vector<af2::SeedFrame> still;
+	for (int f = 0; f < 3; f++) {
+		af2::SeedFrame q;
+		q.at.t = f * 10.0;
+		q.noise = in.noise;
+		q.value_duration = in.value_duration;
+		q.value_contrast = in.value_contrast;
+		q.edge_angle = in.edge_angle;
+		still.push_back(q);
+	}
+	for (const double scale : { 1.0, 0.5, 2.0 })
+		for (const af2::SourceKind kind : { af2::SourceKind::Noise, af2::SourceKind::Brightness, af2::SourceKind::Edge }) {
+			in.source = kind;
+			in.scale = scale;
+			af2::ArrivalField field;
+			af2::ArrivalOutput a, b;
+			in.seed_frames.clear();
+			af2::compute_arrival(in, field, a, 2);
+			in.seed_frames = still;
+			af2::compute_arrival(in, field, b, 2);
+			float worst = 0.0f;
+			for (size_t i = 0; i < in.alpha.pixels.size(); i++)
+				if (in.alpha.pixels[i] > 0.0f) worst = std::max(worst, std::abs(af2::unpack_arrival_t(a.packed, i) - af2::unpack_arrival_t(b.packed, i)));
+			CHECK(worst < (kind == af2::SourceKind::Noise ? 2.0f : 0.01f));	 // ノイズの模様は粗い格子で読む
+		}
+}
+
+// S17：明るさ始点のコントラストが途中で変わるときは、「待つ時間」に時刻が追いついた所から
+TEST(moving_value_seeds_cross_in_time) {
+	af2::ImageF value(3, 1, 0.0f), alpha(3, 1, 1.0f), initial;
+	value.at(0, 0) = 1.0f;
+	value.at(1, 0) = 0.75f;
+	std::vector<af2::SeedFrame> frames(2);
+	frames[0].value_contrast = 0.0;	 // 全部が同じ値 = 待たない
+	frames[0].at.t = 0.0;
+	frames[1].at.t = 10.0;
+	const af2::SeedTrail zero = af2::value_trail(value, alpha, false, frames, 1.0, [](double s) { return s * 100.0; }, nullptr, 1);
+	zero.solve({ 1.0 }, initial);
+	for (float t : initial.pixels) CHECK(t == 0.0f);
+	// 100% → 0%：待つ時間 50 → 0（真ん中のピクセル）。時刻 10x と 50(1 − x) が会う所
+	std::swap(frames[0].value_contrast, frames[1].value_contrast);
+	const af2::SeedTrail fall = af2::value_trail(value, alpha, false, frames, 1.0, [](double s) { return s * 100.0; }, nullptr, 1);
+	fall.solve({ 1.0 }, initial);
+	CHECK(initial.at(0, 0) == 0.0f && std::abs(initial.at(1, 0) - 10.0f * 50.0f / 60.0f) < 0.1f && std::abs(initial.at(2, 0) - 10.0f * 200.0f / 210.0f) < 0.1f);
+}
+
+// S17：動くレイヤーの跡。通った時刻から始まり、離れても、消えても戻らない
+TEST(moving_layer_leaves_trail) {
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(120, 40, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.source = af2::SourceKind::Layer;
+	in.layer_value = af2::ImageF(10, 10, 1.0f);
+	for (int f = 0; f <= 10; f++) {
+		af2::PoseFrame q;
+		q.at.t = f;
+		q.place.on = f <= 6;  // 途中で消える
+		q.place.x = 50.0 - 10.0 * f;  // 左から右へ、1フレームに 10px
+		in.source_poses.push_back(q);
+	}
+	for (const double scale : { 1.0, 0.5 }) {
+		in.scale = scale;
+		af2::ArrivalField field;
+		af2::ArrivalOutput out;
+		af2::compute_arrival(in, field, out, 2);
+		auto t = [&](int x, int y) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(y) * 120 + static_cast<size_t>(x)); };
+		// 右の縁は 15 + 10t。t = 6 で x = 75 まで。その先は、先端の速さ1で広がる
+		for (int x = 20; x < 70; x += 5) CHECK(std::abs(t(x, 20) - static_cast<float>(x + 0.5 - 15.0) / 10.0f) < 0.4f);
+		CHECK(std::abs(t(95, 20) - (6.0f + 20.5f)) < 2.5f);
+		CHECK(std::abs(t(40, 35) - (2.5f + 10.5f)) < 2.5f);
+	}
+}
+
+// S17：影響度とレイヤーの速度マップに移動があるとき、先端が着いた時の速さになる
+TEST(moving_maps_use_value_at_arrival) {
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(200, 9, 1.0f);
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 0.5, 4.5, 0.0, 0.0 });
+	in.map_layer = af2::ImageF(400, 40, 0.0f);	// 全体を遅くする
+	in.map_influence = 100.0;
+	for (int f = 0; f < 2; f++) in.influence_frames.push_back(af2::InfluenceFrame{ af2::TrailTime{ f == 0 ? 50.0 : 50.001, 0.0 }, f == 0 ? 0.0 : 100.0 });
+	af2::ArrivalField field;
+	af2::ArrivalOutput out;
+	af2::compute_arrival(in, field, out, 1);
+	auto t = [&](int x) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(4) * 200 + static_cast<size_t>(x)); };
+	const float slow = std::exp(1.5f);
+	CHECK(std::abs(t(40) - 40.0f) < 1.5f && std::abs(t(100) - (50.0f + 50.0f * slow)) < 6.0f);
+	// 途中で画面から消えるレイヤー：消えた後は、影響なし
+	in.influence_frames.clear();
+	for (int f = 0; f < 2; f++) {
+		af2::PoseFrame q;
+		q.at.t = f * 100.0;
+		q.place.on = f == 0;
+		in.map_poses.push_back(q);
+	}
+	af2::compute_arrival(in, field, out, 1);
+	const float edge = 100.0f / slow;
+	CHECK(std::abs(t(static_cast<int>(edge) - 5) - (edge - 5.0f) * slow) < 8.0f && std::abs(t(150) - (100.0f + 150.0f - edge)) < 6.0f);
 }
 
 

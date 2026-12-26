@@ -23,9 +23,10 @@ struct ObjectPose {
 
 // 画像出力の X・Y・拡大率・Z軸の回転・中心から求める。X軸・Y軸の回転、Z、カメラ制御は入れない（docs/05 #45）
 // object：nullptr なら今のオブジェクト（フィルタの相対設定も足す）
-bool object_pose(FILTER_PROC_VIDEO* v, OBJECT_HANDLE object, ObjectPose& out) {
+// offset：今からの秒（S17）。フィルタの相対設定は、今の値しか分からない
+bool object_pose(FILTER_PROC_VIDEO* v, OBJECT_HANDLE object, double offset, ObjectPose& out) {
 	OBJECT_IMAGE_PARAM p{};
-	if (!v->get_output_image_param || !v->get_output_image_param(object, 0.0, &p, static_cast<int>(sizeof(p)))) return false;
+	if (!v->get_output_image_param || !v->get_output_image_param(object, offset, &p, static_cast<int>(sizeof(p)))) return false;
 	double rz = p.rz, sx = p.sx, sy = p.sy;
 	out.x = p.x;
 	out.y = p.y;
@@ -46,22 +47,10 @@ bool object_pose(FILTER_PROC_VIDEO* v, OBJECT_HANDLE object, ObjectPose& out) {
 	return true;
 }
 
-} // namespace
-
-bool layer_placement(FILTER_PROC_VIDEO* v, EffectData* d, int layer, Placement& out) {
-	out = Placement{};
-	auto fail = [&](const wchar_t* why) {
-		if (d->place_state != 1) log::warn(L"別レイヤーの位置：%ls。中心を合わせて置く", why);
-		d->place_state = 1;
-		return false;
-	};
-	ObjectPose own, other;
-	// フィルタオブジェクトは画面そのもの（動かない）
-	if (!v->object->is_filter_object() && !object_pose(v, nullptr, own)) return fail(L"このオブジェクトの位置を読めない");
-	const OBJECT_HANDLE object = v->get_image_object ? v->get_image_object(layer - 1, 0.0) : nullptr;  // 0始まりと見なす（docs/05 #52）
-	if (!object || !object_pose(v, object, other)) return fail(L"相手のレイヤーの位置を読めない");
+// 自分の px → 相手の px の置き方。相手の大きさが0なら false
+bool placement_between(const ObjectPose& own, const ObjectPose& other, Placement& out) {
 	const double det = other.m[0] * other.m[3] - other.m[1] * other.m[2];
-	if (!(std::abs(det) > 1e-9)) return fail(L"相手のレイヤーの大きさが0");
+	if (!(std::abs(det) > 1e-9)) return false;
 	const double inv[4] = { other.m[3] / det, -other.m[1] / det, -other.m[2] / det, other.m[0] / det };
 	auto mul = [&](double x, double y, int row) { return inv[row * 2] * x + inv[row * 2 + 1] * y; };
 	// 相手の px = 相手の行列の逆 × (自分の行列 × (位置 − 自分の中心) ＋ 自分の位置 − 相手の位置) ＋ 相手の中心
@@ -75,6 +64,33 @@ bool layer_placement(FILTER_PROC_VIDEO* v, EffectData* d, int layer, Placement& 
 	out.x = tidy[4];
 	out.y = tidy[5];
 	out.on = true;
+	return true;
+}
+
+// 動いたと見なす違い（位置は px、行列は1px あたり）
+bool same_place(const Placement& a, const Placement& b) {
+	if (a.on != b.on) return false;
+	if (!a.on) return true;
+	for (int i = 0; i < 4; i++)
+		if (std::abs(a.m[i] - b.m[i]) > 1e-4) return false;
+	return std::abs(a.x - b.x) <= 1.0 / 64 && std::abs(a.y - b.y) <= 1.0 / 64;
+}
+
+} // namespace
+
+bool layer_placement(FILTER_PROC_VIDEO* v, EffectData* d, int layer, Placement& out) {
+	out = Placement{};
+	auto fail = [&](const wchar_t* why) {
+		if (d->place_state != 1) log::warn(L"別レイヤーの位置：%ls。中心を合わせて置く", why);
+		d->place_state = 1;
+		return false;
+	};
+	ObjectPose own, other;
+	// フィルタオブジェクトは画面そのもの（動かない）
+	if (!v->object->is_filter_object() && !object_pose(v, nullptr, 0.0, own)) return fail(L"このオブジェクトの位置を読めない");
+	const OBJECT_HANDLE object = v->get_image_object ? v->get_image_object(layer - 1, 0.0) : nullptr;  // 0始まりと見なす（docs/05 #52）
+	if (!object || !object_pose(v, object, 0.0, other)) return fail(L"相手のレイヤーの位置を読めない");
+	if (!placement_between(own, other, out)) return fail(L"相手のレイヤーの大きさが0");
 	if (d->place_state != 2) {
 		log::info(L"別レイヤーの位置：レイヤー%d に合わせた（ずれ %.1f, %.1f、行列 %.3f %.3f %.3f %.3f）", layer, out.x, out.y, out.m[0], out.m[1], out.m[2], out.m[3]);
 		d->place_state = 2;
@@ -82,41 +98,62 @@ bool layer_placement(FILTER_PROC_VIDEO* v, EffectData* d, int layer, Placement& 
 	return true;
 }
 
-int placement_samples(const Placement& p) {
-	const double scale = std::max(std::hypot(p.m[0], p.m[2]), std::hypot(p.m[1], p.m[3]));
-	return std::clamp(static_cast<int>(std::ceil(scale - 0.05)), 1, 4);
-}
-
-ImageF place_value(const ImageF& value, const Placement& p, int w, int h, float outside) {
-	ImageF out(w, h, 0.0f);
-	const int n = placement_samples(p);
-	const double cx = w * 0.5, cy = h * 0.5, lx = value.width * 0.5 + p.x, ly = value.height * 0.5 + p.y;
-	auto read = [&](int x, int y) { return value.inside(x, y) ? value.at(x, y) : outside; };
-	parallel_for(h, threads_for_pixels(static_cast<long long>(w) * h), [&](int y0, int y1) {
-		for (int y = y0; y < y1; y++) {
-			for (int x = 0; x < w; x++) {
-				float sum = 0.0f;
-				for (int j = 0; j < n; j++) {
-					for (int i = 0; i < n; i++) {
-						const double px = x + (i + 0.5) / n - cx, py = y + (j + 0.5) / n - cy;
-						const double sx = p.m[0] * px + p.m[1] * py + lx - 0.5, sy = p.m[2] * px + p.m[3] * py + ly - 0.5;
-						const int ax = static_cast<int>(std::floor(sx + 1e-3)), ay = static_cast<int>(std::floor(sy + 1e-3));
-						float fx = static_cast<float>(std::clamp(sx - ax, 0.0, 1.0)), fy = static_cast<float>(std::clamp(sy - ay, 0.0, 1.0));
-						if (fx < 2e-3f) fx = 0.0f;
-						if (fy < 2e-3f) fy = 0.0f;
-						const float top = read(ax, ay) + (read(ax + 1, ay) - read(ax, ay)) * fx;
-						const float bottom = read(ax, ay + 1) + (read(ax + 1, ay + 1) - read(ax, ay + 1)) * fx;
-						sum += top + (bottom - top) * fy;
-					}
-				}
-				out.at(x, y) = sum / static_cast<float>(n * n);
-			}
+const std::vector<Placement>* layer_poses(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, bool screen, double fps) {
+	const auto* o = v->object;
+	if (layer <= 0 || !v->get_image_object || !v->get_output_image_param || o->frame < 0) return nullptr;
+	const int frames = std::max(o->frame_total, 1);
+	PoseSeries& c = d->poses[{ purpose, o->index }];
+	// 今のオブジェクト。無ければ、前に読んだ物か、いちばん早く出てくる物
+	auto object_at = [&](int f) { return v->get_image_object(layer - 1, (f - o->frame) / fps); };
+	OBJECT_HANDLE target = object_at(o->frame);
+	Hasher h(9);
+	for (int x : { layer, frames, o->frame_s, screen ? 1 : 0 }) h.add(x);
+	h.add(fps);
+	h.add(o->id);
+	if (screen && !o->is_filter_object() && v->param)
+		for (float x : { v->param->x, v->param->y, v->param->rz, v->param->sx, v->param->sy, v->param->cx, v->param->cy }) h.add(x);
+	const uint64_t key = h.value();
+	bool stale = c.key != key || (target && c.object != target) || c.frame == o->frame;	 // 同じフレームをまた描くのは、編集したとき
+	auto read = [&](int f) {
+		Placement p;
+		const OBJECT_HANDLE object = object_at(f);
+		if (!object || object != c.object) return p;
+		const double offset = (f - o->frame) / fps;
+		ObjectPose own, other;
+		p.on = true;
+		// 位置を読めないときは、中心を合わせる（移動が無いときと同じ）。大きさが0のときは、見えていない
+		if (!screen || (!o->is_filter_object() && !object_pose(v, nullptr, offset, own)) || !object_pose(v, object, offset, other)) return p;
+		if (!placement_between(own, other, p)) p = Placement{};
+		return p;
+	};
+	if (!stale) {
+		// 移動の設定が変わっていないかは、今のフレームと8か所だけ確かめる
+		stale = !same_place(read(o->frame), c.place[static_cast<size_t>(o->frame)]);
+		for (int k = 0; k <= 8 && !stale; k++) {
+			const int f = static_cast<int>(static_cast<long long>(frames - 1) * k / 8);
+			stale = !same_place(read(f), c.place[static_cast<size_t>(f)]);
 		}
-	});
-	return out;
+	}
+	c.frame = o->frame;
+	if (stale) {
+		if (!target && c.key == key) target = c.object;
+		for (int f = 0; f < frames && !target; f++) target = object_at(f);
+		c.key = key;
+		c.object = target;
+		std::vector<Placement> place;
+		for (int f = 0; f < frames; f++) place.push_back(target ? read(f) : Placement{});
+		// ほんの少しの違いだけなら、前の値のままにする（計算し直さない）
+		bool same = place.size() == c.place.size();
+		for (size_t f = 0; f < place.size() && same; f++) same = same_place(place[f], c.place[f]);
+		if (!same) c.place = std::move(place);
+		const bool moving = std::any_of(c.place.begin(), c.place.end(), [&](const Placement& p) { return !same_place(p, c.place[0]); });
+		if (!same || moving != c.moving) log::verbose(L"動きの跡：レイヤー%d の位置を %d フレーム読んだ（%ls）", layer, frames, moving ? L"動きあり" : L"動きなし");
+		c.moving = moving;
+	}
+	return c.moving ? &c.place : nullptr;
 }
 
-bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int channel, const Placement& place, ImageF& value, uint64_t& hash) {
+bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int channel, const Placement& place, bool keep, ImageF& value, uint64_t& hash) {
 	static const wchar_t* const kLabels[3] = { L"レイヤー始点", L"速度マップのレイヤー", L"ブリッジのレイヤー" };
 	static const LPCWSTR kResources[3] = { L"resource:af2_layer_src", L"resource:af2_layer_map", L"resource:af2_layer_bridge" };
 	const wchar_t* label = kLabels[purpose];
@@ -139,13 +176,23 @@ bool read_layer(FILTER_PROC_VIDEO* v, EffectData* d, int purpose, int layer, int
 		if (ok) log::info(L"%ls：レイヤー%d（\"%ls\"）を読んだ（%dx%d）", label, layer, name, lw, lh);
 		else log::warn(L"%ls：レイヤー%d（\"%ls\"）を読めない", label, layer, name);
 	}
-	if (!ok) return false;
+	if (!ok) {
+		const LayerMask& last = d->layer_mask[purpose];
+		if (!keep || last.layer != layer || last.channel != channel) return false;
+		value = last.value;
+		hash = last.hash;
+		return true;
+	}
 	value = ImageF(lw, lh);
 	for (size_t i = 0; i < px.size(); i++) {
 		const auto& p = px[i];
 		value.pixels[i] = channel_value(p.r, p.g, p.b, p.a, static_cast<ColorChannel>(channel), true);
 	}
 	hash = hash_bytes(px.data(), px.size() * sizeof(PIXEL_RGBA), static_cast<uint64_t>(channel));
+	if (keep) {
+		LayerMask& last = d->layer_mask[purpose];
+		if (last.layer != layer || last.channel != channel || last.hash != hash) last = LayerMask{ layer, channel, hash, value };
+	}
 	if (place.on) {
 		const double pose[6] = { place.m[0], place.m[1], place.m[2], place.m[3], place.x, place.y };
 		hash = hash_bytes(pose, sizeof(pose), hash);
@@ -196,7 +243,7 @@ bool copy_backdrop(FILTER_PROC_VIDEO* v, EffectData* d, LPCWSTR name, Backdrop& 
 	};
 	if (v->object->is_filter_object()) return fail(L"フィルタオブジェクトでは後ろの画面が無い");
 	ObjectPose p;
-	if (!object_pose(v, nullptr, p)) return fail(L"オブジェクトの位置を読めない");
+	if (!object_pose(v, nullptr, 0.0, p)) return fail(L"オブジェクトの位置を読めない");
 	if (!v->copy_image_resource(name, L"framebuffer")) return fail(L"後ろの画面を写せない");
 	int bw = 0, bh = 0;
 	if (!v->get_image_resource_size(name, &bw, &bh) || bw <= 0 || bh <= 0 || !v->scene || v->scene->width <= 0 || v->scene->height <= 0) {

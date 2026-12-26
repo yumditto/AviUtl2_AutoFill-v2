@@ -8,6 +8,8 @@
 #include "core/fmm.h"
 #include "core/image.h"
 #include "core/parts.h"
+#include "core/placement.h"
+#include "core/seed_trail.h"
 #include "core/speed_map.h"
 
 namespace af2 {
@@ -39,11 +41,28 @@ struct TurbulenceFrame {
 	TurbulenceParams params;
 };
 
+// 影響度に移動を付けたときの、時刻ごとの値（S17）
+struct InfluenceFrame {
+	TrailTime at;
+	double influence = 100.0;  // %
+};
+// 境界で減速・形に沿う流れに移動を付けたときの、時刻ごとの値（S17）
+struct MapFrame {
+	TrailTime at;
+	BorderSlowParams border;
+	FlowParams flow;
+};
+
 // 時間で変わる速度マップ。FMM の中で、先端が着いた時の値を読む
 class SpeedMotion {
 public:
 	// width・height：計算する大きさ。frames は時刻の順。influence：影響度（%）
 	SpeedMotion(int width, int height, const std::vector<TurbulenceFrame>& frames, double influence, int threads);
+	// 画像ごとの速度マップ（計算する大きさ。時刻の順）と、影響度。どちらも空なら使わない（S17）
+	void set_maps(const std::vector<TrailTime>& at, std::vector<Image<uint16_t>> maps);
+	void set_influence(const std::vector<InfluenceFrame>& frames);
+	// 動くレイヤーの速度マップ（S17）。value：置き直す前の値。height：計算する大きさ。scale：計算解像度の倍率
+	void set_layer(const ImageF& value, const std::vector<PoseFrame>& frames, int height, double scale);
 	void set_fixed(const ImageF* map) { fixed_ = map; }				  // 時間で変わらないマップ（無ければ1）
 	void set_part(const Image<int32_t>* part) { part_ = part; }		  // かたまりの番号
 	void set_full(const std::vector<double>& full, double scale);	  // 100%の t（出力の px）と計算解像度の倍率
@@ -55,8 +74,22 @@ private:
 	int width_ = 0, grid_w_ = 0;
 	double step_ = 1.0, k_ = 0.0;
 	bool ratio_ = false;			 // 時刻が割合 u
-	std::vector<float> at_;			 // 値を持つ時刻
-	std::vector<ImageF> maps_;		 // 粗い格子の値（0〜1）
+	// 値を持つ時刻。使う間だけ、時刻の順に並べておく
+	struct Track {
+		std::vector<float> at;
+		double last = 0.0;
+		// 次の時刻を足す。足せたら true。同じ時刻（始まる前に動いた分）なら false で、replace に最初の値を置きかえるかを入れる
+		bool add(const TrailTime& time, bool& replace);
+		// 時刻をはさむ2つと、その間の割合
+		void find(float time, size_t& a, size_t& b, float& w) const;
+	};
+	Track grid_time_, map_time_, power_time_, layer_time_;
+	std::vector<ImageF> maps_;		 // 乱流ノイズ：粗い格子の値（0〜1）
+	std::vector<Image<uint16_t>> full_maps_;  // 画像ごとの値（65535 = 1）
+	std::vector<float> powers_;		 // 影響度から決まる k
+	ImageF layer_;					 // レイヤーの値と、時刻ごとの置き方（計算する大きさの、左上からの px → layer_ の px）
+	std::vector<Placement> places_;
+	float layer_value(const Placement& p, int x, int y) const;
 	std::vector<float> to_time_;	 // T → 時刻の単位（かたまりごと）
 	const ImageF* fixed_ = nullptr;
 	const Image<int32_t>* part_ = nullptr;

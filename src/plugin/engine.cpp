@@ -209,7 +209,7 @@ bool use_part_color(const Settings& s) {
 // 入力の画像と設定から T を用意する（同じ物があれば使い回す）。計算できないときは nullptr
 // soft_px：進行度100%の t = T の最大 + これ（動きの跡で使う）
 ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings& s, const FrameClock& clock, const std::function<double(double)>& sec_to_t,
-							 double soft_px, int w, int h, FrameRecord& record, StageTimer& timer) {
+							 double soft_px, double delay_sec, int w, int h, FrameRecord& record, StageTimer& timer) {
 	// 読み戻し用のメモリは使い回す（毎フレーム作ると、0で埋める時間がかかる）
 	static thread_local std::vector<PIXEL_RGBA> t_pixels;
 	static thread_local std::vector<uint8_t> t_alpha;
@@ -252,11 +252,13 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	auto place_of = [&](int layer, Placement& place) {
 		if (layer > 0 && s.layer_place == ui::kPlaceScreen) layer_placement(v, d, layer, place);
 	};
-	// 点と乱流ノイズの移動（動きの跡。S15）
-	const Motion motion = read_motion(v, d, s, clock, sec_to_t);
+	// 始点と速度マップの移動（動きの跡。S15・S17）。動く設定は、今の値をキーに入れない（毎フレーム計算し直さないように）
+	const Motion motion = read_motion(v, d, s, clock, sec_to_t, delay_sec);
 	if (motion.ratio) hs.add(soft_px);
+	hs.add(source_motion_hash(motion));
+	const bool moving_seed = !motion.seeds.empty();
 	if (!motion.trails.empty()) {
-		hs.add(motion_hash(motion, true));
+		// 点は、上のキーに全部入っている
 	} else if (s.source == ui::kSourcePoints) {
 		hs.add(s.point_count);
 		for (int k = 0; k < s.point_count; k++) {
@@ -268,24 +270,23 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		}
 	} else if (s.source == ui::kSourceNoise) {
 		const auto& n = s.noise;  // 構造体の隙間を混ぜないよう、1つずつ足す
-		hs.add(n.duration);
-		hs.add(n.complexity);
-		hs.add(n.evolution);
-		hs.add(n.scale);
-		hs.add(n.offset_x);
-		hs.add(n.offset_y);
-		hs.add(n.contrast);
-		hs.add(n.seed);
+		if (!moving_seed) {
+			for (double x : { n.duration, n.evolution, n.scale, n.offset_x, n.offset_y, n.contrast }) hs.add(x);
+			hs.add(n.complexity);
+			hs.add(n.seed);
+		}
 		hs.add(s.drive);
 		hs.add(s.speed);
 		if (s.drive == ui::kDriveSpeed) hs.add_bytes(d->speed.key.data(), d->speed.key.size());	 // 秒 → t の表
 	} else if (s.source == ui::kSourceEdge) {
 		hs.add(s.edge_kind);
-		if (s.edge_kind == ui::kEdgeDirection) hs.add(s.edge_angle);
+		if (s.edge_kind == ui::kEdgeDirection && !moving_seed) hs.add(s.edge_angle);
 	} else if (s.source == ui::kSourceBrightness) {
 		hs.add(s.value_channel);
-		hs.add(s.value_duration);
-		hs.add(s.value_contrast);
+		if (!moving_seed) {
+			hs.add(s.value_duration);
+			hs.add(s.value_contrast);
+		}
 		hs.add(s.value_invert);
 		hs.add(s.drive);
 		hs.add(s.speed);
@@ -295,21 +296,26 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		hs.add(s.layer);
 		hs.add(s.layer_channel);
 		uint64_t layer_hash = 0;
-		place_of(s.layer, source_place);
-		const bool ok = s.layer > 0 && read_layer(v, d, kLayerSource, s.layer, s.layer_channel, source_place, layer_value, layer_hash);
+		const bool trail = !motion.source_poses.empty();
+		if (!trail) place_of(s.layer, source_place);
+		const bool ok = s.layer > 0 && read_layer(v, d, kLayerSource, s.layer, s.layer_channel, source_place, trail, layer_value, layer_hash);
 		hs.add(ok);
 		hs.add(layer_hash);
 	}
 	// 速度マップ
-	hf.add(s.map_influence);
+	// 確認表示用の画像は、表示するときだけ作る
+	const bool need_view = s.view == ui::kViewSpeedMap || s.view == ui::kViewBorders || s.composite == ui::kCompositeSpeedMap;
+	hf.add(need_view);
+	hf.add(map_motion_hash(motion));
+	if (motion.influence.empty()) hf.add(s.map_influence);
 	hf.add(s.map_border);
 	hf.add(s.map_flow);
 	hf.add(s.map_turbulence);
-	if (s.map_border) {
+	if (s.map_border && (!motion.move_border || need_view)) {
 		hf.add(s.border_slow.blur);
 		hf.add(s.border_slow.erode);
 	}
-	if (s.map_flow) {
+	if (s.map_flow && (!motion.move_flow || need_view)) {
 		const auto& f = s.flow;
 		hf.add(f.outline);
 		hf.add(f.threshold);
@@ -319,12 +325,8 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		hf.add(f.inset);
 		hf.add(f.softness);
 		hf.add(f.invert);
-		if (f.outline == Outline::Edges) hf.add(input.color_hash);	// 輝度も使う
 	}
-	// 確認表示用の画像は、表示するときだけ作る
-	const bool need_view = s.view == ui::kViewSpeedMap || s.view == ui::kViewBorders || s.composite == ui::kCompositeSpeedMap;
-	hf.add(need_view);
-	if (!motion.turbulence.empty()) hf.add(motion_hash(motion, false));
+	if (s.map_flow && s.flow.outline == Outline::Edges) hf.add(input.color_hash);  // 輝度も使う
 	if (s.map_turbulence && (motion.turbulence.empty() || need_view)) {
 		const auto& t = s.turbulence;
 		hf.add(t.complexity);
@@ -393,7 +395,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	if (s.bridge_layer > 0) {
 		uint64_t h2 = 0;
 		place_of(s.bridge_layer, bridge_place);
-		const bool ok = read_layer(v, d, kLayerBridge, s.bridge_layer, s.bridge_channel, bridge_place, bridge_layer_value, h2);
+		const bool ok = read_layer(v, d, kLayerBridge, s.bridge_layer, s.bridge_channel, bridge_place, false, bridge_layer_value, h2);
 		hf.add(ok);
 		hf.add(h2);
 		hf.add(s.bridge_channel);
@@ -402,8 +404,9 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	hf.add(s.map_layer);
 	if (s.map_layer > 0) {
 		uint64_t h2 = 0;
-		place_of(s.map_layer, map_place);
-		const bool ok = read_layer(v, d, kLayerSpeedMap, s.map_layer, s.map_channel, map_place, map_layer_value, h2);
+		const bool trail = !motion.map_poses.empty();
+		if (!trail || need_view) place_of(s.map_layer, map_place);
+		const bool ok = read_layer(v, d, kLayerSpeedMap, s.map_layer, s.map_channel, map_place, trail, map_layer_value, h2);
 		hf.add(ok);
 		hf.add(h2);
 		hf.add(s.map_channel);
@@ -476,7 +479,7 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 		}
 	}
 	auto placed = [&](ImageF& value, const Placement& place, float outside) {
-		return place.on && !value.empty() ? place_value(value, place, w, h, outside) : std::move(value);
+		return place.on && !value.empty() ? place_value(value, place, w, h, outside, threads_for_pixels(static_cast<long long>(w) * h)) : std::move(value);
 	};
 	in.bridge_layer = placed(bridge_layer_value, bridge_place, 0.0f);
 	in.map_border = s.map_border;
@@ -485,7 +488,13 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	in.border_slow = s.border_slow;
 	in.flow = s.flow;
 	in.turbulence = s.turbulence;
-	in.map_layer = placed(map_layer_value, map_place, 1.0f);
+	if (motion.map_poses.empty()) {
+		in.map_layer = placed(map_layer_value, map_place, 1.0f);
+	} else {
+		in.map_layer = std::move(map_layer_value);
+		in.map_poses = motion.map_poses;
+		in.map_place = map_place;
+	}
 	in.map_influence = s.map_influence;
 	in.source = s.source == ui::kSourcePoints		? SourceKind::Points
 				: s.source == ui::kSourceNoise		? SourceKind::Noise
@@ -534,7 +543,13 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 	}
 	in.noise = s.noise;
 	in.sec_to_t = sec_to_t;
-	in.layer_value = placed(layer_value, source_place, 0.0f);
+	if (motion.source_poses.empty()) {
+		in.layer_value = placed(layer_value, source_place, 0.0f);
+	} else {
+		in.layer_value = std::move(layer_value);
+		in.source_poses = motion.source_poses;
+	}
+	in.seed_frames = motion.seeds;
 	// 動きの跡（S15）。点の位置は、上の points と同じ座標
 	for (const Trail& frames : motion.trails) {
 		in.trails.push_back(connect_trail(frames));
@@ -545,6 +560,10 @@ ArrivalCache* update_arrival(FILTER_PROC_VIDEO* v, EffectData* d, const Settings
 			}
 	}
 	in.turbulence_frames = motion.turbulence;
+	in.map_frames = motion.maps;
+	in.move_border = motion.move_border;
+	in.move_flow = motion.move_flow;
+	in.influence_frames = motion.influence;
 	in.trail_ratio = motion.ratio;
 	in.trail_soft = soft_px + (s.shard.size > 0.0 ? s.shard.vary * s.shard.width : 0.0);
 	in.stroke_on = s.stroke.on;
@@ -827,7 +846,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 	const ArrivalCache* found = &kNoArrival;
 	ArrivalCache* cache = nullptr;
 	if (!waiting) {
-		cache = update_arrival(v, d, s, clock, sec_to_t, soft_px, w, h, record, timer);
+		cache = update_arrival(v, d, s, clock, sec_to_t, soft_px, delay_sec, w, h, record, timer);
 		if (!cache) return false;
 		found = cache;
 	}
@@ -1051,7 +1070,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		// 退場の粒の色：最後に消える塗りの色（出た所の塗りは、もう消えている）。元画像・レイヤーの塗りは、元画像から取る
 		const FillSetting* last_fill = leave.on && leave.last >= 0 ? &s.fills[leave.last] : nullptr;
 		std::vector<float> last_gradient;
-		if (last_fill && last_fill->mode == ui::kFillGradient) build_gradient_lut(last_fill->gradient, 256, last_gradient);
+		if (last_fill && last_fill->mode == ui::kFillGradient) build_gradient_lut(last_fill->gradient, 256, last_gradient, static_cast<ColorSpace>(last_fill->space));
 		// 出てから age 秒の粒の年齢。退場（S16）では、クリップの終わりまでに寿命が来るように、早く年を取らせる
 		const double rest = clock.clip_sec - clock.frame_sec;
 		const bool hurry = s.exit.kind == ui::kExitFollow && clock.clip_sec > 0.0;
@@ -1082,8 +1101,12 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 						g.rgb[1] = last_fill->color.g / 255.0f;
 						g.rgb[2] = last_fill->color.b / 255.0f;
 					} else if (!last_gradient.empty()) {
-						const float u = gradient_u(static_cast<Mapping>(last_fill->mapping), static_cast<float>(n.sec - g.age), static_cast<float>(clock.sec_at(it->t, clocks[p].full)),
-												   clocks[p].visible.t_max, it->t, clocks[p].visible.t_min, static_cast<float>(last_fill->duration));
+						// 繰り返しの帯は、いちばん新しい帯の色（S17）
+						const double at = n.sec - g.age, sec_t = clock.sec_at(it->t, clocks[p].full), d_sec = last_fill->duration;
+						const double wave = std::clamp(std::floor((at - sec_t) / d_sec - last_fill->start / 100.0), 0.0, last_fill->repeat - 1.0);
+						const double tip = wave > 0.0 ? std::min(clock.t_at(at - wave * d_sec, clocks[p].full), static_cast<double>(clocks[p].visible.t_max)) : clocks[p].visible.t_max;
+						const float u = gradient_u(static_cast<Mapping>(last_fill->mapping), static_cast<float>(at - (last_fill->mapping == ui::kMapTrail ? wave * d_sec : 0.0)), static_cast<float>(sec_t),
+												   static_cast<float>(tip), it->t, clocks[p].visible.t_min, static_cast<float>(last_fill->duration));
 						const float* rgb = &last_gradient[static_cast<size_t>(std::lround(u * 255.0f)) * 4];
 						g.own = true;
 						std::copy(rgb, rgb + 3, g.rgb);
@@ -1122,7 +1145,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			}
 		}
 		std::vector<float> grad;
-		build_gradient_lut(s.fills[k].gradient, kGradN, grad);
+		build_gradient_lut(s.fills[k].gradient, kGradN, grad, static_cast<ColorSpace>(s.fills[k].space));
 		for (int i = 0; i < kTableN; i++) {
 			uint16_t* q = &table_data[(static_cast<size_t>(kTableN) * (1 + k) + i) * 4];
 			const float* g = &grad[static_cast<size_t>(std::min(i, kGradN - 1)) * 4];

@@ -71,6 +71,34 @@ void value_seeds(const ImageF& value, const ImageF& alpha, double duration, doub
 		if (alpha.pixels[i] >= 0.5f) initial.pixels[i] = static_cast<float>(sec_to_t((static_cast<double>(top) - strength.pixels[i]) * duration));
 }
 
+void label_shapes(const ImageF& alpha, const Image<int32_t>* part, Image<int32_t>& label, int& count) {
+	const int w = alpha.width, h = alpha.height;
+	label = Image<int32_t>(w, h, -1);
+	count = 0;
+	std::vector<int> stack;
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (label.at(x, y) >= 0 || !(alpha.at(x, y) >= 0.5f)) continue;
+			label.at(x, y) = count;
+			stack.assign(1, y * w + x);
+			while (!stack.empty()) {
+				const int i = stack.back(), cx = i % w, cy = i / w;
+				stack.pop_back();
+				for (int oy = -1; oy <= 1; oy++) {
+					for (int ox = -1; ox <= 1; ox++) {
+						const int nx = cx + ox, ny = cy + oy;
+						if (!alpha.inside(nx, ny) || label.at(nx, ny) >= 0 || !(alpha.at(nx, ny) >= 0.5f)) continue;
+						if (part && part->at(nx, ny) != part->at(cx, cy)) continue;
+						label.at(nx, ny) = count;
+						stack.push_back(ny * w + nx);
+					}
+				}
+			}
+			count++;
+		}
+	}
+}
+
 void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start,
 				const Image<int32_t>* part) {
 	const int w = alpha.width, h = alpha.height;
@@ -95,41 +123,18 @@ void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& in
 	const double rad = angle_deg * 3.14159265358979323846 / 180.0;
 	const double dx = std::cos(rad), dy = std::sin(rad);
 	auto proj = [&](int x, int y) { return (x + 0.5) * dx + (y + 0.5) * dy; };
-	std::vector<int> label(static_cast<size_t>(w) * static_cast<size_t>(h), -1);
-	std::vector<double> comp_min;
-	std::vector<int> stack;
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			const size_t i0 = static_cast<size_t>(y) * w + x;
-			if (label[i0] >= 0 || !solid(x, y)) continue;
-			const int id = static_cast<int>(comp_min.size());
-			double m = proj(x, y);
-			label[i0] = id;
-			stack.assign(1, static_cast<int>(i0));
-			while (!stack.empty()) {
-				const int i = stack.back();
-				stack.pop_back();
-				const int cx = i % w, cy = i / w;
-				m = std::min(m, proj(cx, cy));
-				for (int oy = -1; oy <= 1; oy++) {
-					for (int ox = -1; ox <= 1; ox++) {
-						const int nx = cx + ox, ny = cy + oy;
-						if ((ox == 0 && oy == 0) || !joined(cx, cy, nx, ny)) continue;
-						const size_t j = static_cast<size_t>(ny) * w + nx;
-						if (label[j] >= 0) continue;
-						label[j] = id;
-						stack.push_back(static_cast<int>(j));
-					}
-				}
-			}
-			comp_min.push_back(m);
-		}
-	}
+	Image<int32_t> label;
+	int count = 0;
+	label_shapes(alpha, part, label, count);
+	std::vector<double> comp_min(static_cast<size_t>(count), 1e30);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			if (label.at(x, y) >= 0) comp_min[static_cast<size_t>(label.at(x, y))] = std::min(comp_min[static_cast<size_t>(label.at(x, y))], proj(x, y));
 	if (comp_min.empty()) return;
 	const double g = *std::min_element(comp_min.begin(), comp_min.end());
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
-			const int id = label[static_cast<size_t>(y) * w + x];
+			const int id = label.at(x, y);
 			if (id < 0) continue;
 			const double m = comp_min[static_cast<size_t>(id)];
 			const double pj = proj(x, y);
