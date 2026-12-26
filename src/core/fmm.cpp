@@ -128,10 +128,12 @@ struct Axis {
 };
 
 // 外側に2pxの枠をつけた格子で解く（端の判定を減らして速くする。S8）
+// Fenced：番号の違うピクセルの間は通れない（S16）。使わないときに遅くならないように、型で分ける
+template <bool Fenced>
 class Marcher {
 public:
 	static constexpr int kPad = 2;
-	Marcher(const ImageF& speed, ImageF& out, const SpeedMotion* motion = nullptr)
+	Marcher(const ImageF& speed, ImageF& out, const SpeedMotion* motion, const Image<int32_t>* fence)
 		: w_(speed.width), h_(speed.height), W_(speed.width + 2 * kPad), out_(out), motion_(motion) {
 		const size_t N = static_cast<size_t>(W_) * static_cast<size_t>(h_ + 2 * kPad);
 		known_.assign(N, kNever);
@@ -141,6 +143,15 @@ public:
 			Cell* c = &cells_[at(0, y)];
 			for (int x = 0; x < w_; x++) c[x].f = f[x] > 0.0f ? f[x] : 0.0f;
 		}
+		if constexpr (Fenced) {
+			group_.assign(N, -1);
+			for (int y = 0; y < h_; y++) std::copy_n(&fence->pixels[static_cast<size_t>(y) * static_cast<size_t>(w_)], static_cast<size_t>(w_), &group_[at(0, y)]);
+		}
+	}
+	// 2つのピクセルの間を通れるか
+	bool joined(size_t a, size_t b) const {
+		if constexpr (Fenced) return group_[a] == group_[b];
+		else return (void)a, (void)b, true;
 	}
 	size_t at(int x, int y) const { return static_cast<size_t>(y + kPad) * static_cast<size_t>(W_) + static_cast<size_t>(x + kPad); }
 
@@ -157,7 +168,7 @@ public:
 	void push_neighbors(size_t p) {
 		const size_t nb[4] = { p + 1, p - 1, p + static_cast<size_t>(W_), p - static_cast<size_t>(W_) };
 		for (size_t q : nb) {
-			if (!open(q)) continue;
+			if (!open(q) || !joined(p, q)) continue;
 			const double t = solve(q);
 			if (t < cells_[q].t) {
 				cells_[q].t = static_cast<float>(t);
@@ -187,11 +198,12 @@ private:
 	Axis axis(size_t p, size_t step) const {
 		Axis a;
 		// 確定していない所は kNever なので、小さい方が上流
-		const float m = known_[p - step], n = known_[p + step];
+		const float m = joined(p, p - step) ? known_[p - step] : kNever, n = joined(p, p + step) ? known_[p + step] : kNever;
 		const bool back = m <= n;
 		const float t1 = back ? m : n;
 		if (t1 == kNever) return a;
-		const float t2 = known_[back ? p - 2 * step : p + 2 * step];
+		const size_t next = back ? p - 2 * step : p + 2 * step;
+		const float t2 = joined(p, next) ? known_[next] : kNever;
 		a.valid = true;
 		a.first = t1;
 		if (t2 <= t1) {
@@ -247,6 +259,7 @@ private:
 	std::vector<Cell> cells_;
 	FrontQueue queue_;
 	const SpeedMotion* motion_;
+	std::vector<int32_t> group_;  // かたまりの番号（枠は −1）
 };
 
 FmmStats stats_of(const ImageF& out) {
@@ -260,15 +273,14 @@ FmmStats stats_of(const ImageF& out) {
 	return stats;
 }
 
-} // namespace
-
-FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial,
-					   const Image<int32_t>* part, const SpeedMotion* motion) {
+template <bool Fenced>
+FmmStats march(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial, const Image<int32_t>* part,
+			   const SpeedMotion* motion) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
 	if (w <= 0 || h <= 0) return FmmStats{};
-	Marcher m(speed, out, motion);
+	Marcher<Fenced> m(speed, out, motion, part);
 	const auto& F = speed.pixels;
 
 	// 始点：半径＋1px の中は、中心からの距離で直接決めて候補にする。
@@ -312,12 +324,13 @@ FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, 
 	return stats_of(out);
 }
 
-FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion) {
+template <bool Fenced>
+FmmStats march_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion, const Image<int32_t>* fence) {
 	const int w = speed.width;
 	const int h = speed.height;
 	out = ImageF(w, h, kNever);
 	if (w <= 0 || h <= 0 || known.width != w || known.height != h) return FmmStats{};
-	Marcher m(speed, out, motion);
+	Marcher<Fenced> m(speed, out, motion, fence);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++)
 			if (known.pixels[known.index(x, y)] != kNever) m.freeze(m.at(x, y), known.pixels[known.index(x, y)]);
@@ -326,13 +339,24 @@ FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& ou
 		for (int x = 0; x < w; x++) {
 			const size_t p = m.at(x, y);
 			if (!m.known(p)) continue;
-			if (m.open(p - 1) || m.open(p + 1) || m.open(p - static_cast<size_t>(w + 2 * Marcher::kPad)) ||
-				m.open(p + static_cast<size_t>(w + 2 * Marcher::kPad)))
+			if (m.open(p - 1) || m.open(p + 1) || m.open(p - static_cast<size_t>(w + 2 * Marcher<Fenced>::kPad)) ||
+				m.open(p + static_cast<size_t>(w + 2 * Marcher<Fenced>::kPad)))
 				m.push_neighbors(p);
 		}
 	}
 	m.run();
 	return stats_of(out);
+}
+
+} // namespace
+
+FmmStats fast_marching(const ImageF& speed, const std::vector<Source>& sources, ImageF& out, const ImageF* initial, const Image<int32_t>* part,
+					   const SpeedMotion* motion, bool fence) {
+	return part && fence ? march<true>(speed, sources, out, initial, part, motion) : march<false>(speed, sources, out, initial, part, motion);
+}
+
+FmmStats fast_marching_from(const ImageF& speed, const ImageF& known, ImageF& out, const SpeedMotion* motion, const Image<int32_t>* fence) {
+	return fence ? march_from<true>(speed, known, out, motion, fence) : march_from<false>(speed, known, out, motion, nullptr);
 }
 
 } // namespace af2

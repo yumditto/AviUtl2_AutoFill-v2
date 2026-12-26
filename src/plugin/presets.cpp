@@ -177,6 +177,15 @@ Look confetti() {
 	return l;
 }
 
+// 出て消える（S16）：クリップの終わりに合わせて退場する
+Look leaves(Look l, int kind, double length, int ease = kEaseLinear, double power = 2.0) {
+	l.exit_kind = kind;
+	l.exit_length = length;
+	l.exit_ease = ease;
+	l.exit_power = power;
+	return l;
+}
+
 // 値はテスト画像（文字・図形）を見て自作。帯の幅は持続時間に対する %
 const Preset kPresets[] = {
 	{ L"（選んでください）", 0, 0.0, {}, {} },
@@ -222,6 +231,15 @@ const Preset kPresets[] = {
 	  {} },
 	{ L"退場：網点で消える", 2, 0.0,
 	  { original(), [] { Fill f = color(0xffffff, 1.0, 100.0, 0.0); f.blend = kBlendSilhouette; return f; }() }, tip(kTipDots, 80.0, 10.0) },
+	// 出て消える
+	{ L"出て消える：なめらか", 1, 12.0, { original() }, leaves({}, kExitFollow, 1.0) },
+	{ L"出て消える：巻き戻し", 1, 0.0, { original() }, leaves(line(4.0, 0xff9020, 0.0), kExitRewind, 0.8, kEaseIn) },
+	{ L"出て消える：光る先端", 1, 0.0, { original() }, leaves(light(3.0, 0x40a0ff, 40.0, 40.0), kExitFollow, 1.0) },
+	{ L"出て消える：網点", 1, 0.0, { original() }, leaves(tip(kTipDots, 80.0, 10.0), kExitFollow, 1.0) },
+	{ L"出て消える：色の帯", 3, 0.0, { color(0xff5060, 0.6, 0.0, 0.0), color(0xffc040, 0.6, 20.0, 0.0), [] { Fill f = original(); f.duration = 0.6; f.start = 40.0; return f; }() },
+	  leaves({}, kExitFollow, 0.8) },
+	{ L"出て消える：かけら", 1, 0.0, { original() }, leaves(flying_shards(), kExitFollow, 1.2) },
+	{ L"出て消える：紙ふぶき", 1, 0.0, { original() }, leaves(confetti(), kExitFollow, 1.0) },
 };
 
 } // namespace

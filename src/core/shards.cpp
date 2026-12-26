@@ -163,7 +163,7 @@ double shard_reach(const ShardParams& p, const ShardPose& pose, int w, int h) {
 	return pose.fly ? size * 1.5 + pose.distance : size;
 }
 
-void pose_shards(const ShardMap& map, const std::vector<double>& now, const ShardPose& pose, ShardFrame& out) {
+void pose_shards(const ShardMap& map, const std::vector<double>& now, const std::vector<double>& gone, const ShardPose& pose, ShardFrame& out) {
 	out = ShardFrame{};
 	out.settled = true;
 	out.cells.assign((map.shards.size() + 1) * 8, 0);  // 0番 = かけらの外
@@ -180,23 +180,24 @@ void pose_shards(const ShardMap& map, const std::vector<double>& now, const Shar
 		uint16_t* c = &out.cells[(k + 1) * 8];
 		put_split(&c[4], s.x, 64.0);
 		put_split(&c[6], s.y, 64.0);
-		const double t = now[std::min(static_cast<size_t>(std::max(s.part, 0)), now.size() - 1)];
-		const double x = (t - s.t) / width;
-		if (!(x > 0.0)) {
+		const size_t part = static_cast<size_t>(std::max(s.part, 0));
+		const double x = (now[std::min(part, now.size() - 1)] - s.t) / width;
+		const double y = gone.empty() ? 0.0 : std::max((gone[std::min(part, gone.size() - 1)] - s.t) / width, 0.0);  // 退場の進み具合
+		if (!(x > 0.0) || y >= 1.0) {
 			out.settled = false;
 			continue;
 		}
-		if (x >= 1.0) {
+		if (x >= 1.0 && y <= 0.0) {
 			c[0] = float_to_half(2.0f);
 			continue;
 		}
 		out.settled = false;
-		// 減速しながら落ち着く
-		const double rest = (1.0 - x) * (1.0 - x) * (1.0 - x);
+		// 減速しながら落ち着く。退場は加速しながら離れる
+		const double in = 1.0 - std::min(x, 1.0), rest = std::max(in * in * in, y * y * y);
 		const double angle = (s.rand[0] - 0.5) * 2.0 * (0.5 + 0.5 * s.rand[2]) * pose.spin_deg * rest * 3.14159265358979323846 / 180.0;
 		const double scale = pose.fly ? 1.0 + 0.6 * (s.rand[2] - 0.3) * rest : std::max(1.0 - rest, 1e-3);
 		const double way = s.rand[1] * 2.0 * 3.14159265358979323846, far = pose.fly ? pose.distance * (0.4 + 0.6 * s.rand[2]) * rest : 0.0;
-		c[0] = float_to_half(pose.fly ? static_cast<float>(std::min(x * 4.0, 1.0)) : 1.0f);
+		c[0] = float_to_half(pose.fly ? static_cast<float>(std::min({ x * 4.0, (1.0 - y) * 4.0, 1.0 })) : 1.0f);
 		c[1] = float_to_half(static_cast<float>(std::cos(angle)));
 		c[2] = float_to_half(static_cast<float>(std::sin(angle)));
 		c[3] = float_to_half(static_cast<float>(scale));

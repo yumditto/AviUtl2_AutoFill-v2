@@ -82,7 +82,7 @@ ImageF line_walls(const ImageF& alpha, const ImageF& luma, bool dark, double thr
 	return wall;
 }
 
-void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<int32_t>* part) {
+void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<int32_t>* part, ImageF* speed) {
 	// 線のピクセルは、いちばん近い「線でない形のピクセル」と同じ所に属する（線の両側で半分ずつ）。
 	// そのピクセルが塗られたら、距離の分だけ遅れて埋まる（線に沿って先へ伸びていかない）
 	Image<uint8_t> mark(t.width, t.height, 0);
@@ -116,6 +116,8 @@ void fill_walls(const ImageF& alpha, const ImageF& wall, ImageF& t, const Image<
 					if (tv != kNever) best = std::min(best, tv + static_cast<float>(std::hypot(ox, oy)));
 				}
 			}
+			// T を距離で入れたので、F は1（境界の F はほぼ0。そのままだと、先端が過ぎても線が長い間うすいままになる）
+			if (speed && best < t.pixels[i]) speed->pixels[i] = 1.0f;
 			t.pixels[i] = best;
 		}
 	}
@@ -134,8 +136,10 @@ VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& s
 	const size_t w = static_cast<size_t>(std::max(t.width, 0));
 	float t_min = kNever, t_max = 0.0f, f_min = 1.0f;
 	bool all = true, any = false;
+	VisibleRange r;
 	std::mutex mutex;
 	parallel_for(t.height, threads, [&](int y0, int y1) {
+		FrontRange front;
 		float lo = kNever, hi = 0.0f, f = 1.0f;
 		bool ok = true, seen = false;
 		const size_t end = std::min(n, static_cast<size_t>(y1) * w);
@@ -150,6 +154,7 @@ VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& s
 			lo = std::min(lo, v);
 			hi = std::max(hi, v);
 			f = std::min(f, speed.pixels[i]);
+			front.add(v, speed.pixels[i], alpha.pixels[i]);
 		}
 		std::lock_guard<std::mutex> lock(mutex);
 		t_min = std::min(t_min, lo);
@@ -157,8 +162,8 @@ VisibleRange visible_range(const ImageF& alpha, const ImageF& t, const ImageF& s
 		f_min = std::min(f_min, f);
 		all = all && ok;
 		any = any || seen;
+		r.front.add(front);
 	});
-	VisibleRange r;
 	r.t_min = t_min == kNever ? 0.0f : t_min;
 	r.t_max = t_max;
 	r.f_min = f_min;
@@ -270,6 +275,7 @@ std::vector<VisibleRange> part_visible_ranges(const ImageF& alpha, const ImageF&
 		r.t_min = state[p] & 2 ? std::min(r.t_min, v) : v;
 		r.t_max = std::max(r.t_max, v);
 		r.f_min = std::min(r.f_min, speed.pixels[i]);
+		r.front.add(v, speed.pixels[i], alpha.pixels[i]);
 		state[p] |= 1 | 2;
 	}
 	for (size_t p = 0; p < out.size(); p++) out[p].all_reached = state[p] == 3;

@@ -17,10 +17,12 @@
 #include "core/arrival.h"
 #include "core/char_order.h"
 #include "core/color_channel.h"
+#include "core/color_parts.h"
 #include "core/digest.h"
 #include "core/bridge.h"
 #include "core/distance.h"
 #include "core/ease.h"
+#include "core/exit_time.h"
 #include "core/fill.h"
 #include "core/fill_plan.h"
 #include "core/fmm.h"
@@ -1314,8 +1316,9 @@ TEST(parts_split_and_rank) {
 	box(35, 5, 37, 7);	// 右 4px
 	af2::Image<int32_t> part;
 	std::vector<af2::Part> parts;
+	std::vector<af2::Source> loose;
 	for (int threads : { 1, 4 }) {
-		af2::split_parts(reach, part, parts, threads);
+		af2::split_parts(reach, part, parts, loose, threads);
 		CHECK(parts.size() == 4);
 	}
 	const int a = part.at(3, 3), b = part.at(4, 14), c = part.at(25, 10), d = part.at(35, 5);
@@ -1349,7 +1352,7 @@ TEST(parts_split_and_rank) {
 	init.at(3, 3) = 0.0f;
 	CHECK(af2::parts_without_seed(init, part, 4).size() == 3);
 	// 形が無い画像
-	af2::split_parts(af2::ImageF(8, 8, 0.0f), part, parts);
+	af2::split_parts(af2::ImageF(8, 8, 0.0f), part, parts, loose);
 	CHECK(parts.size() == 1 && part.at(4, 4) == 0);
 }
 
@@ -1698,11 +1701,11 @@ TEST(shards_split_and_settle) {
 		pose.distance = 40.0;
 		pose.width = 30.0;
 		af2::ShardFrame frame;
-		af2::pose_shards(map, { 0.0 }, pose, frame);
+		af2::pose_shards(map, { 0.0 }, {}, pose, frame);
 		CHECK(!frame.settled && frame.moving == 0);
-		af2::pose_shards(map, { 50.0 }, pose, frame);
+		af2::pose_shards(map, { 50.0 }, {}, pose, frame);
 		CHECK(!frame.settled && frame.moving > 0);
-		af2::pose_shards(map, { 130.0 }, pose, frame);
+		af2::pose_shards(map, { 130.0 }, {}, pose, frame);
 		CHECK(frame.settled && frame.moving == 0);
 	}
 	// 細かすぎる大きさは、描ける数に収まるまで広げる
@@ -1715,7 +1718,7 @@ TEST(shards_split_and_settle) {
 	af2::ShardFrame frame;
 	af2::ShardPose pose;
 	pose.width = 10.0;
-	af2::pose_shards(map, { 10.0 }, pose, frame);
+	af2::pose_shards(map, { 10.0 }, {}, pose, frame);
 	float most = 0.0f;
 	for (size_t i = 0; i < frame.tiles.tiles.size(); i += 4) most = std::max(most, af2::half_to_float(frame.tiles.tiles[i + 2]));
 	CHECK(most < 96.0f);
@@ -1743,7 +1746,7 @@ TEST(shards_stay_in_margin) {
 				double out = 0.0;
 				for (double now : { 5.1, 7.0, 9.0, 12.0, 20.0 }) {
 					af2::ShardFrame frame;
-					af2::pose_shards(map, { now }, pose, frame);
+					af2::pose_shards(map, { now }, {}, pose, frame);
 					std::vector<std::array<double, 6>> m(map.shards.size() + 1);	// cos, sin, 倍率, ずれ, 動いているか
 					for (int k = 0; k < frame.moving; k++) {
 						const uint16_t* q = &frame.move[static_cast<size_t>(k) * 4];
@@ -1900,6 +1903,206 @@ TEST(grains_fly_and_fade) {
 			}
 		}
 	}
+}
+
+// S16：退場の時刻。どの遅れでも length 秒で通り抜け、いちばん遅い物が最後のフレームちょうどに終わる
+TEST(exit_plan_ends_with_clip) {
+	for (double tail : { 0.0, 0.5 }) {
+		for (double clip : { 0.4, 2.0, 10.0 }) {
+			for (double spread : { 0.0, 0.7, 3.0 }) {
+				const af2::ExitPlan p = af2::plan_exit(clip, 1.0, spread, tail);
+				CHECK(p.start(0.0) >= -1e-9 && p.end <= clip + 1e-9);
+				CHECK(std::abs(p.end + tail * p.squeeze - clip) < 1e-9);
+				if (1.0 + spread + tail <= clip) CHECK(p.squeeze == 1.0);
+				for (double delay : { 0.0, spread * 0.5, spread }) {
+					CHECK(p.progress(p.start(delay), delay) < 1e-9);
+					CHECK(p.progress(p.end - (spread - delay) * p.squeeze, delay) == 1.0);
+					CHECK(p.progress(clip, delay) == 1.0);
+					for (double u : { 0.1, 0.5, 0.9 }) CHECK(std::abs(p.progress(p.sec_at(u, delay), delay) - u) < 1e-9);
+				}
+			}
+		}
+	}
+	// 先端の t：始まる前は無し、終わったら全部。逆向き（その t を通る進み具合）と合う
+	for (auto mode : { af2::Ease::Linear, af2::Ease::In, af2::Ease::Out, af2::Ease::InOut }) {
+		std::vector<double> table;
+		for (int i = 0; i <= 1000; i++) table.push_back(100.0 * af2::ease(i / 1000.0, mode, 3.0));
+		af2::ProgressTimeline ease;
+		ease.build(table, 1000.0);
+		CHECK(af2::exit_front(ease, 0.0, -5.0, 200.0) == af2::kNoExit);
+		CHECK(af2::exit_front(ease, 1.0, -5.0, 200.0) >= 1e29);
+		double before = -5.0;
+		for (double u = 0.05; u < 0.99; u += 0.05) {
+			const double t = af2::exit_front(ease, u, -5.0, 200.0);
+			CHECK(t >= before && t <= 200.0);
+			CHECK(std::abs(af2::exit_reaching(ease, t, -5.0, 200.0) - u) < 0.01);
+			before = t;
+		}
+	}
+	for (auto order : { af2::CharOrder::Forward, af2::CharOrder::Backward, af2::CharOrder::Random, af2::CharOrder::FromCenter, af2::CharOrder::FromOutside }) {
+		for (int num = 1; num < 12; num++) {
+			double last = 0.0;
+			for (int i = 0; i < num; i++) last = std::max(last, af2::char_rank(i, num, order, 7));
+			CHECK(last == af2::char_rank_last(num, order));
+		}
+	}
+}
+
+// S16：退場の先端が通る範囲。遅い所では px を F で割り、形の縁だけの遅いピクセルは数えない
+TEST(front_range_span) {
+	af2::FrontRange r;
+	for (int i = 0; i < 1000; i++) r.add(static_cast<float>(i), 1.0f, 1.0f);
+	double a = 0.0, b = 0.0;
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
+	CHECK(a == -10.0 && b == 1019.0);
+	r.span(10.0, 20.0, 300.0, 0.0, a, b);  // 塗りが途中までのとき
+	CHECK(a == -10.0 && b == 340.0);
+	r.span(10.0, 20.0, 300.0, 50.0, a, b);
+	CHECK(a == -10.0 && b == 390.0);
+	r.add(0.0f, 0.01f, 0.5f);	// 縁の薄いピクセル
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
+	CHECK(a == -10.0 && b == 1019.0);
+	for (int i = 0; i < 1000; i++) r.add(static_cast<float>(1000 + i), 0.25f, 1.0f);
+	r.span(10.0, 20.0, 1e30, 0.0, a, b);
+	CHECK(a == -10.0 && std::abs(b - (1999.0 + 80.0)) < 1e-6);
+	// 段の下限は、必ず F 以下で、√2 倍までのずれ
+	for (float f = 1.0f; f > 0.006f; f *= 0.97f) {
+		const double low = std::exp2(-0.5 * af2::FrontRange::step_of(f));
+		CHECK(low <= f * 1.000001 && low * 1.415 >= f);
+	}
+	af2::FrontRange none;
+	none.span(3.0, 4.0, 1e30, 0.0, a, b);
+	CHECK(a == -3.0 && b == 4.0);
+}
+
+// S16：かけらは、退場の先端が来たら動き出して消える
+TEST(shards_leave) {
+	const int w = 60, h = 40;
+	af2::ImageF alpha(w, h, 1.0f), t(w, h), speed(w, h, 1.0f);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) t.at(x, y) = static_cast<float>(x);
+	af2::ShardParams p;
+	p.size = 10.0;
+	p.width = 20.0;
+	af2::ShardMap map;
+	af2::split_shards(alpha, nullptr, p, t, speed, map, 1);
+	af2::ShardPose pose;
+	pose.width = 20.0;
+	af2::ShardFrame frame;
+	auto state = [&](size_t i) { return af2::half_to_float(frame.cells[(i + 1) * 8]); };
+	af2::pose_shards(map, { 1e30 }, { -50.0 }, pose, frame);
+	CHECK(frame.settled);
+	af2::pose_shards(map, { 1e30 }, { 30.0 }, pose, frame);
+	CHECK(!frame.settled && frame.moving > 0);
+	for (size_t i = 0; i < map.shards.size(); i++) {
+		if (map.shards[i].t > 31.0f) CHECK(state(i) == 2.0f);
+		if (map.shards[i].t < 9.0f) CHECK(state(i) == 0.0f);
+	}
+	af2::pose_shards(map, { 1e30 }, { 1e30 }, pose, frame);
+	CHECK(!frame.settled && frame.moving == 0);
+	for (size_t i = 0; i < map.shards.size(); i++) CHECK(state(i) == 0.0f);
+}
+
+// S16：線画の線は、となりの塗りの先端が過ぎたらすぐ濃くなる（F がほぼ0のままだと、長い間うすい）
+TEST(walls_get_unit_speed) {
+	af2::ImageF alpha(21, 5, 1.0f), wall(21, 5, 0.0f), t(21, 5), speed(21, 5, 0.5f);
+	for (int y = 0; y < 5; y++) {
+		for (int x = 0; x < 21; x++) t.at(x, y) = x < 9 ? x * 2.0f : x > 11 ? 40.0f + x : af2::kNever;
+		for (int x = 9; x < 12; x++) wall.at(x, y) = 1.0f, speed.at(x, y) = 0.004f;
+	}
+	af2::fill_walls(alpha, wall, t, nullptr, &speed);
+	for (int x = 0; x < 21; x++) CHECK(t.at(x, 2) != af2::kNever && speed.at(x, 2) == (x >= 9 && x < 12 ? 1.0f : 0.5f));
+}
+
+// S16：色の境目で分ける
+TEST(color_parts_split_and_group) {
+	const int w = 60, h = 40;
+	af2::ImageF alpha(w, h, 0.0f);
+	af2::Image<uint32_t> color(w, h, 0);
+	// 左から赤・緑・赤の3つの帯（触れている）と、右端に離れた青。帯の境目に、混ざった色の列
+	for (int y = 5; y < 35; y++) {
+		for (int x = 0; x < w; x++) {
+			if (x >= 48 && x < 52) continue;
+			alpha.at(x, y) = 1.0f;
+			color.at(x, y) = x < 16 ? 0xff0000u : x == 16 ? 0x808000u : x < 32 ? 0x00ff00u : x < 48 ? 0xff0000u : 0x0000ffu;
+		}
+	}
+	color.at(24, 20) = 0xffffffu;  // 1pxの点
+	for (int threads : { 1, 3 }) {
+		af2::Image<int32_t> label, part;
+		CHECK(af2::color_regions(color, alpha, 0.15, label, threads) >= 4);
+		std::vector<af2::Part> parts;
+		std::vector<af2::Source> loose;
+		af2::split_color_parts(alpha, label, color, 144.0, part, parts, loose, threads);
+		CHECK(parts.size() == 4 && loose.empty());
+		const int a = part.at(5, 20), b = part.at(24, 10), c = part.at(40, 20), d = part.at(55, 20);
+		CHECK(a != b && b != c && a != c && d != a && d != b && d != c);
+		CHECK(part.at(24, 20) == b);						// 小さい色は、まわりに入る
+		CHECK(part.at(16, 20) == a || part.at(16, 20) == b);  // 混ざった色は、どちらか近い方
+		CHECK(part.at(5, 0) == a);							// 形の外は、いちばん近いかたまり
+		// 色の平均と、明るい順
+		af2::measure_part_colors(alpha, part, color, parts);
+		CHECK(parts[static_cast<size_t>(d)].b > 0.99 && parts[static_cast<size_t>(d)].r < 0.01);
+		auto r = af2::part_ranks(parts, af2::PartOrder::Bright, 0, w, h);
+		CHECK(r[static_cast<size_t>(b)] < r[static_cast<size_t>(a)] && r[static_cast<size_t>(a)] < r[static_cast<size_t>(d)]);
+		r = af2::part_ranks(parts, af2::PartOrder::Dark, 0, w, h);
+		CHECK(r[static_cast<size_t>(d)] == 0.0 && r[static_cast<size_t>(a)] < r[static_cast<size_t>(b)]);
+		// 同じ色を一緒に：2つの赤が同じ順位になる
+		af2::group_same_color(parts, 0.15);
+		CHECK(parts[static_cast<size_t>(a)].group == parts[static_cast<size_t>(c)].group && parts[static_cast<size_t>(a)].group != parts[static_cast<size_t>(b)].group);
+		for (auto order : { af2::PartOrder::Large, af2::PartOrder::Small, af2::PartOrder::Random, af2::PartOrder::Bright, af2::PartOrder::Dark }) {
+			r = af2::part_ranks(parts, order, 3, w, h);
+			CHECK(r[static_cast<size_t>(a)] == r[static_cast<size_t>(c)] && r[static_cast<size_t>(a)] != r[static_cast<size_t>(b)] && *std::max_element(r.begin(), r.end()) == 2.0);
+		}
+	}
+}
+
+// S16：色ごとでは、塗りがとなりの色へ入らない。どの色も、自分の始点から塗られる
+TEST(color_parts_do_not_leak) {
+	const int w = 90, h = 30;
+	af2::ArrivalInput in;
+	in.alpha = af2::ImageF(w, h, 0.0f);
+	in.color = af2::Image<uint32_t>(w, h, 0);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			in.alpha.at(x, y) = 1.0f;
+			in.color.at(x, y) = x < 30 ? 0xd02020u : x < 60 ? 0x20c040u : 0x2040d0u;
+		}
+	}
+	in.split_parts = in.pack_parts = true;
+	in.part_split = af2::PartSplit::Color;
+	in.part_color = 0.15;
+	in.border = 1.0;
+	in.sec_to_t = [](double s) { return s; };
+	in.points.push_back(af2::Source{ 0.0, 0.0, 1.0, 0.0 });
+	for (double scale : { 1.0, 0.5, 2.0 }) {
+		in.scale = scale;
+		af2::ArrivalField field;
+		af2::ArrivalOutput out;
+		af2::compute_arrival(in, field, out, 2);
+		CHECK(out.parts.size() == 3);
+		auto t = [&](int x, int y) { return af2::unpack_arrival_t(out.packed, static_cast<size_t>(y * w + x)); };
+		for (int k = 0; k < 3; k++) {
+			CHECK(t(15 + 30 * k, 15) < 2.5f);	 // それぞれの真ん中から始まる
+			for (int y = 1; y < h; y += 7)
+				for (int x = 2; x < 28; x += 5) CHECK(std::abs(t(x + 30 * k, y) - std::hypot(x - 15.0, y - 15.0)) < 3.0);
+		}
+		for (const auto& v : out.part_visible) CHECK(v.all_reached);
+	}
+}
+
+// S16：かたまりが上限（4096）を超えても、全部に始点がある
+TEST(too_many_parts_still_fill) {
+	const int n = 70;
+	af2::ImageF reach(n * 3, n * 3, 0.0f);
+	for (int y = 0; y < n; y++)
+		for (int x = 0; x < n; x++) reach.at(x * 3 + 1, y * 3 + 1) = 1.0f;
+	af2::Image<int32_t> part;
+	std::vector<af2::Part> parts;
+	std::vector<af2::Source> loose;
+	af2::split_parts(reach, part, parts, loose);
+	CHECK(static_cast<int>(parts.size()) == af2::kMaxParts && static_cast<int>(loose.size()) >= n * n - af2::kMaxParts);
+	for (const auto& s : loose) CHECK(reach.at(static_cast<int>(s.x), static_cast<int>(s.y)) == 1.0f && part.at(static_cast<int>(s.x), static_cast<int>(s.y)) == af2::kMaxParts - 1);
 }
 
 // S15：入力の画像の要約は、1ピクセルの違いも見つける

@@ -71,16 +71,19 @@ void value_seeds(const ImageF& value, const ImageF& alpha, double duration, doub
 		if (alpha.pixels[i] >= 0.5f) initial.pixels[i] = static_cast<float>(sec_to_t((static_cast<double>(top) - strength.pixels[i]) * duration));
 }
 
-void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start) {
+void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& initial, ImageF& strength, bool own_start,
+				const Image<int32_t>* part) {
 	const int w = alpha.width, h = alpha.height;
 	initial = ImageF(w, h, kNever);
 	strength = ImageF(w, h, 0.0f);
 	auto solid = [&](int x, int y) { return alpha.inside(x, y) && alpha.at(x, y) >= 0.5f; };
+	// (x, y) と同じ形の続きか
+	auto joined = [&](int x, int y, int nx, int ny) { return solid(nx, ny) && (!part || part->at(nx, ny) == part->at(x, y)); };
 	if (mode == EdgeMode::Outline) {
 		for (int y = 0; y < h; y++) {
 			for (int x = 0; x < w; x++) {
 				if (!solid(x, y)) continue;
-				if (!solid(x - 1, y) || !solid(x + 1, y) || !solid(x, y - 1) || !solid(x, y + 1)) {
+				if (!joined(x, y, x - 1, y) || !joined(x, y, x + 1, y) || !joined(x, y, x, y - 1) || !joined(x, y, x, y + 1)) {
 					initial.at(x, y) = 0.0f;
 					strength.at(x, y) = 1.0f;
 				}
@@ -111,7 +114,7 @@ void edge_seeds(const ImageF& alpha, EdgeMode mode, double angle_deg, ImageF& in
 				for (int oy = -1; oy <= 1; oy++) {
 					for (int ox = -1; ox <= 1; ox++) {
 						const int nx = cx + ox, ny = cy + oy;
-						if ((ox == 0 && oy == 0) || !solid(nx, ny)) continue;
+						if ((ox == 0 && oy == 0) || !joined(cx, cy, nx, ny)) continue;
 						const size_t j = static_cast<size_t>(ny) * w + nx;
 						if (label[j] >= 0) continue;
 						label[j] = id;

@@ -44,6 +44,8 @@ void grain_sites(const uint8_t* alpha, int width, int height, const std::functio
 struct GrainLive {
 	int site = 0;
 	double age = 0.0;  // 出てからの秒
+	bool own = false;  // true なら、塗りの色を rgb から取る（退場の粒は、出た所の塗りがもう消えているので。S16）
+	float rgb[3] = { 1.0f, 1.0f, 1.0f };
 };
 // GPU に送る表。粒1つに4つ（幅 1024）
 //   0：中心（X・Y を 64 で割った数と余り）  1：R・G = 長い方の半分の長さと向き（px）、B = 短い方の半分、A = 不透明度

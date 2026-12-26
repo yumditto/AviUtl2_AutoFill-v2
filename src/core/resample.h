@@ -8,7 +8,9 @@ namespace af2 {
 ImageF resize_image(const ImageF& src, int width, int height, int threads = 1);
 
 // T の拡大縮小。届かない所（kNever）は混ぜず、まわりが全部届かなければ kNever。値に factor を掛ける
-ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads = 1);
+// from・to：かたまりの番号（t と出力の大きさ）。渡すと、番号の違う所の T を混ぜない（色ごと。S16）
+ImageF resize_arrival(const ImageF& t, int width, int height, float factor, int threads = 1, const Image<int32_t>* from = nullptr,
+					  const Image<int32_t>* to = nullptr);
 
 // from を to の大きさに直したときに消えた小さい点（1〜2px）を戻す（消えたままだと、そこは最後まで塗られない）
 void keep_specks(const ImageF& from, ImageF& to, int threads = 1);

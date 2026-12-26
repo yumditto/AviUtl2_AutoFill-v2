@@ -292,7 +292,7 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 		w.select(u.blend, f.blend);
 		w.track(u.opacity, f.opacity);
 	}
-	// 塗り以外の見た目（S10〜S15）。プリセットで使わない物は初期値に戻す
+	// 塗り以外の見た目（S10〜S16）。プリセットで使わない物は初期値に戻す
 	const auto& l = p.look;
 	w.track(ui.wobble_amount, l.wobble_amount);
 	w.track(ui.wobble_size, l.wobble_size);
@@ -363,6 +363,10 @@ void on_apply_preset(EDIT_SECTION* edit, OBJECT_HANDLE object, LPCWSTR effect, L
 	w.track(ui.grain_life, l.grain_life);
 	w.track(ui.grain_spread, l.grain_spread);
 	w.select(ui.grain_tint, l.grain_tint);
+	w.select(ui.exit_kind, l.exit_kind);
+	w.track(ui.exit_length, l.exit_length);
+	w.select(ui.exit_ease, l.exit_ease);
+	w.track(ui.exit_power, l.exit_power);
 	log::info(L"プリセット「%ls」を適用：書けた %d 個、書けなかった %d 個、中間点・移動があるので書かなかった %d 個", p.name, w.ok,
 			  w.failed, w.skipped);
 }

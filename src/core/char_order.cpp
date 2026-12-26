@@ -41,4 +41,10 @@ double char_rank(int index, int num, CharOrder order, uint32_t seed) {
 	}
 }
 
+double char_rank_last(int num, CharOrder order) {
+	if (num <= 1) return 0.0;
+	if (order == CharOrder::FromCenter || order == CharOrder::FromOutside) return static_cast<double>((num - 1) / 2);
+	return static_cast<double>(num - 1);
+}
+
 } // namespace af2

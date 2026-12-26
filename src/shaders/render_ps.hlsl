@@ -58,8 +58,8 @@ cbuffer Params : register(b0) {
 	float bleed;	  // 水彩のにじみ（S12。先端をずらす px）
 	float bleed_size; // にじみの模様の大きさ（px）
 	uint bleed_seed;
-	int switch_on;	  // 1 = 絵の切りかえ（t0 は元の絵と次の絵を合わせた形）
-	int unused;
+	int switch_on;	  // 1 = 絵の切りかえ（t0 は元の絵と次の絵を合わせた形）、2 = 色ごと（かたまりどうしが触れている。S16）。足した値
+	float t_out;	  // 退場の先端の t（S16。−1e30 = まだ）。かたまりごとなら、帯のすぐ次の行から読む
 	float4 bands[50]; // x = 帯の先端の t、y = 帯の後ろの t（なしは −1e30）
 };
 
@@ -157,7 +157,7 @@ float tip_cover(float c, float2 xy) {
 	return soft_of((r - d) * size);
 }
 
-// 帯の被覆率（帯の和）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
+// 帯の被覆率（帯の和 × 退場で残っている分）。e は太らせる量（px）、n は先端と後ろを同じだけずらす量（ゆらぎ。px）、xy は網点の位置
 float band_cover(int id, float T, float F, float e, float n, float2 xy) {
 	float c = 0.0;
 	for (int k = 0; k < band_count; k++) {
@@ -168,7 +168,55 @@ float band_cover(int id, float T, float F, float e, float n, float2 xy) {
 		if (line_width > 0.0) back = edge_of(d - line_width);
 		c = max(c, front * (1.0 - back));
 	}
+	// 退場（S16）：通った所を消す。消える先端も、出るときと同じ見た目（網点・ぼかし・縁取り）にする
+	float gone = t_out;
+	if (part_on != 0) gone = part_value(parts.Load(int3(id, part_row + band_count, 0)).rg, t_scale);
+	if (gone > -1e29) {
+		float d = (gone - T) * F + n;
+		if (line_width > 0.0) c = max(c, edge_of(d + line_width)) * (1.0 - edge_of(d));
+		else if (tip_width > 0.0) c *= tip_cover(1.0 - d / tip_width, xy);
+		else c *= 1.0 - edge_of(d);
+	}
 	return c;
+}
+
+// 色ごと（S16）：となりのかたまりと触れている所は、まわり3×3を混ぜて、境目のぎざぎざを消す
+struct Border {
+	bool on;
+	float cover; // 混ぜた被覆率
+	float whole; // まわりでいちばん低い被覆率（1なら、まわりが全部塗られた）
+	float3 tint; // 塗られた所の、元画像の色の平均（被覆率を掛けた値）
+};
+Border soft_border(int2 q, int id, float2 xy) {
+	Border b;
+	b.on = false;
+	b.cover = 0.0;
+	b.whole = 1.0;
+	b.tint = float3(0, 0, 0);
+	int i;
+	for (i = 0; i < 9; i++) {
+		int3 n = int3(q + int2(int(uint(i) % 3u) - 1, int(uint(i) / 3u) - 1), 0);
+		if (src.Load(n).a > 0.0 && part_of(arrival.Load(n)) != id) b.on = true;
+	}
+	if (b.on) {
+		float all = 0.0;
+		for (i = 0; i < 9; i++) {
+			int2 o = int2(int(uint(i) % 3u) - 1, int(uint(i) / 3u) - 1);
+			float4 a = arrival.Load(int3(q + o, 0));
+			float4 c = src.Load(int3(q + o, 0));
+			if (c.a > 0.0 && !arrival_never(a)) {
+				float w = float((2 - abs(o.x)) * (2 - abs(o.y)));
+				float cover = band_cover(part_of(a), arrival_t(a), a.b, grow, tip_shift(float2(q + o) + 0.5), xy);
+				b.cover += w * cover;
+				b.tint += c.rgb * (w * cover / c.a);
+				b.whole = min(b.whole, cover);
+				all += w;
+			}
+		}
+		b.cover = b.cover / max(all, 1.0);
+		b.tint = b.tint / max(all, 1.0);
+	}
+	return b;
 }
 
 float4 gradient_at(float u) {
@@ -185,7 +233,7 @@ float4 fill_color(Clock now, float4 c, float T, float al, int2 q, int2 origin, i
 	if (fill_mode == 0) {
 		// 形のアルファ（c.a）は最後に掛けるので、割っておく。絵の切りかえでは次の絵を描く（形より透明な所は、透明のまま）
 		float4 k = c;
-		if (switch_on != 0) k = next_image.Load(int3(origin, 0));
+		if ((switch_on & 1) != 0) k = next_image.Load(int3(origin, 0));
 		if (c.a > 0.0) o = k * (al / c.a);
 	} else if (fill_mode == 3) {
 		// レイヤー：中心を合わせて等倍（レイヤー始点と同じ置き方）。並べるときは繰り返す
@@ -290,6 +338,16 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 	}
 	if (never || al <= 0.0 || cs.a <= 0.0) return float4(0, 0, 0, 0);
 	Clock now = clock_of(as);
-	float cover = band_cover(now.id, T, F, grow, tip_shift(float2(q) + 0.5), pos.xy - float2(float(w), float(h)) * 0.5);
-	return fill_color(now, cs, T, al, q, origin, w, h) * cover;
+	float2 xy = pos.xy - float2(float(w), float(h)) * 0.5;
+	float4 o = fill_color(now, cs, T, al, q, origin, w, h);
+	float cover = band_cover(now.id, T, F, grow, tip_shift(float2(q) + 0.5), xy);
+	if (switch_on >= 2) {
+		Border b = soft_border(q, now.id, xy);
+		if (b.on) {
+			cover = b.cover;
+			// 元画像の塗り：片側だけ塗られている間は、塗られた側の色にする（まだの色が、縁に薄く出ないように）
+			if (fill_mode == 0 && switch_on == 2 && b.whole < 1.0) return float4(lerp(b.tint * al, o.rgb * cover, b.whole), o.a * cover);
+		}
+	}
+	return o * cover;
 }

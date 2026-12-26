@@ -17,7 +17,7 @@ enum Drive { kDriveSpeed = 0, kDriveProgress = 1, kDriveTime = 2 };
 enum EaseMode { kEaseLinear = 0, kEaseIn = 1, kEaseOut = 2, kEaseInOut = 3 };
 // core/parts.h の PartOrder と同じ番号
 enum PartOrderUi {
-	kPartLeft = 0, kPartRight, kPartTop, kPartBottom, kPartCenter, kPartOutside, kPartLarge, kPartSmall, kPartRandom
+	kPartLeft = 0, kPartRight, kPartTop, kPartBottom, kPartCenter, kPartOutside, kPartLarge, kPartSmall, kPartRandom, kPartBright, kPartDark
 };
 enum Source { kSourcePoints = 0, kSourceNoise = 1, kSourceLayer = 2, kSourceEdge = 3, kSourceBrightness = 4 };
 enum View { kViewResult = 0, kViewSeeds = 1, kViewSpeedMap = 2, kViewBorders = 3, kViewArrival = 4 };
@@ -49,6 +49,10 @@ enum ShardShape { kShardCrack = 0, kShardHex, kShardSquare, kShardTriangle };  /
 enum ShardMotion { kShardOpen = 0, kShardFly = 1 };
 enum GrainKind { kGrainDrop = 0, kGrainSpark = 1, kGrainPaper = 2 };
 enum GrainTint { kGrainFill = 0, kGrainColor = 1, kGrainMix = 2 };	// 塗りの色／選んだ色／色とりどり
+// 退場（S16）：通った順に消える／出てきた動きを巻き戻す
+enum ExitKind { kExitNone = 0, kExitFollow = 1, kExitRewind = 2 };
+// 分割ディレイの分け方（S16）。core/color_parts.h の PartSplit と同じ番号
+enum PartSplitUi { kSplitApart = 0, kSplitColor = 1, kSplitSameColor = 2 };
 enum LoopMode { kLoopNone = 0, kLoopRepeat = 1, kLoopPingPong = 2 };
 // core/fill.h の TipPattern と同じ番号
 enum TipPatternUi { kTipDots = 0, kTipDither = 1, kTipLines = 2 };
@@ -112,6 +116,11 @@ struct Items {
 	FILTER_ITEM_TRACK* loop_period;
 	FILTER_ITEM_SELECT* fill_count;
 	FILTER_ITEM_SELECT* view;
+	// 退場（S16）
+	FILTER_ITEM_SELECT* exit_kind;
+	FILTER_ITEM_TRACK* exit_length;
+	FILTER_ITEM_SELECT* exit_ease;
+	FILTER_ITEM_TRACK* exit_power;
 
 	// ノイズ始点
 	FILTER_ITEM_TRACK* noise_duration;
@@ -138,6 +147,9 @@ struct Items {
 	FILTER_ITEM_CHECK* value_invert;
 	// 分割ディレイ（S12）
 	FILTER_ITEM_CHECK* parts_on;
+	FILTER_ITEM_SELECT* part_split;	 // 分け方（S16）
+	FILTER_ITEM_TRACK* part_color;	 // 色の差（%）
+	FILTER_ITEM_TRACK* part_min;	 // 小さい色をまとめる（px）
 	FILTER_ITEM_TRACK* part_delay;
 	FILTER_ITEM_SELECT* part_order;
 	FILTER_ITEM_TRACK* part_seed;
