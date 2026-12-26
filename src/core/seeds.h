@@ -36,6 +36,9 @@ void layer_seeds(int width, int height, const ImageF& value, ImageF& initial, Im
 void value_seeds(const ImageF& value, const ImageF& alpha, double duration, double contrast_percent, bool invert,
 				 const std::function<double(double)>& sec_to_t, ImageF& initial, ImageF& strength);
 
+// 形（alpha ≧ 0.5）のつながり（8近傍）ごとに番号をつける。形でない所は −1。part：番号の違う所は、つながっていないと見なす
+void label_shapes(const ImageF& alpha, const Image<int32_t>* part, Image<int32_t>& label, int& count);
+
 // 辺始点（S9）。alpha は通れる所（A ≧ 0.5 を形とする）
 //   一方向：angle_deg の向き（0 = 左から右、90 = 上から下）に進む線が、形のかたまりごとに最初に触れた所から始まる。
 //           かたまりの始まる t = 線がそこまで進んだ距離（px。速さ1で、その後の広がりと同じ速さ）

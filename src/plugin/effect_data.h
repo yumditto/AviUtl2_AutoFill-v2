@@ -84,6 +84,20 @@ struct TrackSeries {
 	bool moving = false;
 };
 
+// 相手のレイヤーの、フレームごとの置き方と、最後に読めた画像（動きの跡。S17）
+struct PoseSeries {
+	uint64_t key = 0;
+	void* object = nullptr;	// 相手のオブジェクト（OBJECT_HANDLE）
+	int frame = -1;				   // 最後に描いたフレーム
+	std::vector<Placement> place;
+	bool moving = false;
+};
+struct LayerMask {
+	int layer = -1, channel = -1;
+	uint64_t hash = 0;
+	ImageF value;
+};
+
 struct EffectData {
 	int64_t effect_id = 0;
 	std::mutex mutex;
@@ -96,6 +110,8 @@ struct EffectData {
 	ProgressCache progress;
 	EaseCache ease, exit_ease;	// 進め方「時間」と、退場（S16）
 	std::map<const void*, TrackSeries> tracks;	// 設定項目ごと
+	std::map<std::pair<int, int>, PoseSeries> poses;	// 使い道（LayerPurpose）と個別オブジェクトの番号ごと（S17）
+	LayerMask layer_mask[3];
 	uint64_t use_counter = 0;
 	int last_layer[3] = { -1, -1, -1 }, last_layer_state[3] = { -2, -2, -2 };	 // 別レイヤーのログ用（始点、速度マップ、ブリッジ）
 	int last_fill_layer[5] = { -1, -1, -1, -1, -1 }, last_fill_layer_state[5] = { -2, -2, -2, -2, -2 };	// 塗り方「レイヤー」のログ用（S9）

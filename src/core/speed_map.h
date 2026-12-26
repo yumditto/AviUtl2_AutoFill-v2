@@ -39,6 +39,15 @@ struct TurbulenceParams {
 void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out, int threads = 1);
 // 形に沿う流れ：輪郭からの深さの上に筋を置く。luma はエッジ検出のときに使う（0〜1）
 void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads = 1);
+// 上の2つの、距離の計算と、そこから先（移動を付けて何枚も作るとき、距離は使い回す。S17）
+struct FlowShape {
+	Image<uint8_t> region;
+	ImageF depth, thick;  // 輪郭からの深さと、その形のいちばん深い所
+};
+void border_slow_from(const ImageF& depth, const BorderSlowParams& p, ImageF& out, int threads = 1);
+void shape_depth(const ImageF& alpha, ImageF& depth, int threads = 1);
+void flow_shape(const ImageF& alpha, const ImageF& luma, const FlowParams& p, FlowShape& out, int threads = 1);
+void flow_from(const FlowShape& shape, const FlowParams& p, ImageF& out);
 // 乱流ノイズ（オブジェクト座標、画像の中心が0）
 void turbulence_map(int width, int height, const TurbulenceParams& p, ImageF& out, int threads = 1);
 // 乱流ノイズを、step px ごとの格子で読む（動く速度マップ用。S15）。格子の (i, j) は (i × step − cx, j × step − cy) の値

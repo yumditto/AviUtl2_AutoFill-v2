@@ -51,6 +51,8 @@ add_library(af2core STATIC
 	src/core/parts.cpp
 	src/core/color_parts.cpp
 	src/core/trail.cpp
+	src/core/seed_trail.cpp
+	src/core/placement.cpp
 	src/core/strokes.cpp
 	src/core/shards.cpp
 	src/core/grains.cpp

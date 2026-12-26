@@ -85,7 +85,16 @@ ArrivalInput scaled_field_input(const ArrivalInput& in, double r, int threads) {
 	lo.turbulence.scale *= r;
 	lo.turbulence_frames = in.turbulence_frames;
 	for (auto& f : lo.turbulence_frames) f.params.scale *= r;
-	if (!in.map_layer.empty())
+	lo.map_frames = in.map_frames;
+	for (auto& f : lo.map_frames) {
+		f.border = BorderSlowParams{ f.border.blur * r, f.border.erode * r };
+		f.flow.smoothness *= r;
+		f.flow.inset *= r;
+	}
+	lo.move_border = in.move_border;
+	lo.move_flow = in.move_flow;
+	lo.influence_frames = in.influence_frames;
+	if (!in.map_layer.empty() && in.map_poses.empty())
 		lo.map_layer = resize_image(in.map_layer, scaled_size(in.map_layer.width, r), scaled_size(in.map_layer.height, r));
 	lo.map_influence = in.map_influence;
 	lo.outline_first = in.outline_first;
@@ -210,6 +219,41 @@ std::vector<double> solve_full(const ArrivalInput& in, const ArrivalField& f, in
 	return full;
 }
 
+// 移動のある「境界で減速」「形に沿う流れ」を、時刻ごとに作る（S17）。距離は、同じ形なら使い回す
+void moving_shape_maps(const ImageF& shape, const ArrivalInput& in, bool border, bool flow, SpeedMotion& motion, int threads) {
+	const size_t n = shape.pixels.size();
+	// 全部で約160MBまで。多いときは間を抜く（最初と最後は残す）
+	const size_t most = std::clamp<size_t>(static_cast<size_t>(80e6 / static_cast<double>(std::max<size_t>(n, 1))), 4, in.map_frames.size() + 4);
+	std::vector<const MapFrame*> keys;
+	const size_t have = in.map_frames.size(), take = std::min(have, most);
+	for (size_t i = 0; i < take; i++) keys.push_back(&in.map_frames[take > 1 ? i * (have - 1) / (take - 1) : 0]);
+	ImageF depth;
+	if (border) shape_depth(shape, depth, threads);
+	FlowShape flow_base;
+	std::vector<Image<uint16_t>> maps;
+	std::vector<TrailTime> at;
+	const FlowParams* last = nullptr;
+	for (const MapFrame* key : keys) {
+		ImageF map, part;
+		if (border) {
+			border_slow_from(depth, key->border, part, threads);
+			multiply_into(map, part);
+		}
+		if (flow) {
+			const bool same = last && last->threshold == key->flow.threshold && (key->flow.outline == Outline::Alpha || last->smoothness == key->flow.smoothness);
+			if (!same) flow_shape(shape, in.luma, key->flow, flow_base, threads);
+			last = &key->flow;
+			flow_from(flow_base, key->flow, part);
+			multiply_into(map, part);
+		}
+		Image<uint16_t> packed(shape.width, shape.height);
+		for (size_t i = 0; i < n; i++) packed.pixels[i] = static_cast<uint16_t>(std::clamp(map.pixels[i], 0.0f, 1.0f) * 65535.0f + 0.5f);
+		maps.push_back(std::move(packed));
+		at.push_back(key->at);
+	}
+	motion.set_maps(at, std::move(maps));
+}
+
 } // namespace
 
 void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
@@ -255,8 +299,12 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 
 	// 速度マップ（形だけで決まる。橋と並べて動かす）
 	// 乱流ノイズに移動があるとき（S15）は、時間で変わらない分と分けて持つ
-	const bool moving = in.map_turbulence && in.turbulence_frames.size() >= 2;
-	const bool any_map = in.map_border || in.map_flow || in.map_turbulence || !in.map_layer.empty() || !in.map_image.empty();
+	// S17：境界で減速・形に沿う流れ・レイヤー・影響度の移動も同じ
+	const bool any_map = in.map_border || in.map_flow || in.map_turbulence || !full.map_layer.empty() || !in.map_image.empty();
+	const bool move_turbulence = in.map_turbulence && in.turbulence_frames.size() >= 2;
+	const bool move_border = in.map_border && in.move_border, move_flow = in.map_flow && in.move_flow;
+	const bool move_layer = !full.map_layer.empty() && !full.map_poses.empty();
+	const bool moving = any_map && (move_turbulence || move_border || move_flow || move_layer || in.influence_frames.size() >= 2);
 	const int map_threads = std::max(threads / 2, 1);
 	const int bridge_threads = any_map || f.has_geom ? map_threads : threads;  // 並べて動く物が無ければ全部使う
 	ImageF m;
@@ -264,19 +312,19 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 		if (!any_map) return;
 		const auto t1 = Clock::now();
 		ImageF map;
-		if (in.map_border) {
+		if (in.map_border && !move_border) {
 			border_slow_map(shape, in.border_slow, map, map_threads);
 			multiply_into(m, map);
 		}
-		if (in.map_flow) {
+		if (in.map_flow && !move_flow) {
 			flow_map(shape, in.luma, in.flow, map, map_threads);
 			multiply_into(m, map);
 		}
-		if (in.map_turbulence && !moving) {
+		if (in.map_turbulence && !move_turbulence) {
 			turbulence_map(w, h, in.turbulence, map, map_threads);
 			multiply_into(m, map);
 		}
-		if (!in.map_layer.empty()) {
+		if (!in.map_layer.empty() && !move_layer) {
 			layer_map(w, h, in.map_layer, map);
 			multiply_into(m, map);
 		}
@@ -364,12 +412,26 @@ void compute_field(const ArrivalInput& full, ArrivalField& f, int threads) {
 	f.map_fixed = ImageF();
 	if (moving) {
 		t0 = Clock::now();
-		f.motion = std::make_shared<SpeedMotion>(w, h, in.turbulence_frames, in.map_influence, threads);
+		f.motion = std::make_shared<SpeedMotion>(w, h, move_turbulence ? in.turbulence_frames : std::vector<TurbulenceFrame>(), in.map_influence, threads);
+		if (in.influence_frames.size() >= 2) f.motion->set_influence(in.influence_frames);
+		if (move_layer) f.motion->set_layer(full.map_layer, full.map_poses, h, f.scale);
+		if (move_border || move_flow) moving_shape_maps(shape, in, move_border, move_flow, *f.motion, threads);
 		f.map_fixed = m;
 		if (full.need_view) {  // 確認表示は、今のフレームの模様
 			ImageF now;
-			turbulence_map(w, h, in.turbulence, now, threads);
-			multiply_into(m, now);
+			if (move_turbulence) {
+				turbulence_map(w, h, in.turbulence, now, threads);
+				multiply_into(m, now);
+			}
+			if (move_border) {
+				border_slow_map(shape, in.border_slow, now, threads);
+				multiply_into(m, now);
+			}
+			if (move_flow) {
+				flow_map(shape, in.luma, in.flow, now, threads);
+				multiply_into(m, now);
+			}
+			if (move_layer && full.map_place.on) multiply_into(m, place_value(full.map_layer, full.map_place, w, h, 1.0f, threads, f.scale));
 		}
 		tm.add("動く速度マップ", ms_since(t0));
 	} else {
@@ -412,7 +474,23 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		return lo;
 	};
 	const bool split = !f.part.empty();	 // かたまりごと（S12）
-	if (in.source == SourceKind::Noise) {
+	// 始点の設定やレイヤーに移動があるとき（S17）は、始まる時刻を solve の中で作る
+	SeedTrail seed_trail;
+	ImageF seed_shape, seed_value;
+	const Image<int32_t>* seed_part = split ? &f.part : nullptr;
+	const bool moving_seed = in.seed_frames.size() >= 2;
+	if (in.source == SourceKind::Noise && moving_seed) {
+		seed_shape = shape_alpha();
+		seed_trail = noise_trail(seed_shape, in.seed_frames, r, in.sec_to_t, seed_part, threads);
+	} else if (in.source == SourceKind::Brightness && moving_seed && !in.source_value.empty()) {
+		seed_shape = shape_alpha();
+		seed_value = r == 1.0 ? in.source_value : resize_image(in.source_value, cw, ch, threads);
+		seed_trail = value_trail(seed_value, seed_shape, in.value_invert, in.seed_frames, r, in.sec_to_t, seed_part, threads);
+	} else if (in.source == SourceKind::Edge && moving_seed && in.edge_mode == EdgeMode::Direction) {
+		seed_trail = edge_trail(f.reach, in.seed_frames, r, seed_part, f.touching);
+	} else if (in.source == SourceKind::Layer && !in.source_poses.empty() && !in.layer_value.empty()) {
+		seed_trail = layer_trail(cw, ch, in.layer_value, in.source_poses, r, seed_part, threads);
+	} else if (in.source == SourceKind::Noise) {
 		NoiseSeedParams np = in.noise;
 		np.scale *= r;
 		np.offset_x *= r;
@@ -449,6 +527,10 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 			}
 		}
 		for (const Source& src : sources) mark_disk(strength, src.x, src.y, std::max(src.radius, 1.0));
+	}
+	if (seed_trail.solve) {
+		seed_trail.solve(std::vector<double>(std::max<size_t>(f.parts.size(), 1), 1.0), initial);
+		strength = std::move(seed_trail.strength);
 	}
 	if (split && !initial.empty()) {
 		// ノイズなどの始点が無いかたまりは、真ん中から始める
@@ -487,6 +569,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 			sources = trail_sources(f.reach, trails, full, calc_part, f.parts, &out.moved);
 			sources.insert(sources.end(), f.loose.begin(), f.loose.end());
 		}
+		if (seed_trail.solve) seed_trail.solve(full, initial);
 		if (f.motion) f.motion->set_full(full, r);
 		out.fmm = fast_marching(f.speed, sources, t, initial.empty() ? nullptr : &initial, calc_part, f.motion.get(), f.touching);
 		tm.add("FMM", ms_since(t0));
@@ -508,7 +591,7 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		tm.add("輪郭を先に", ms_since(t0));
 	};
 	out.full.clear();
-	if (in.trail_ratio && (trailing || f.motion)) {
+	if (in.trail_ratio && (trailing || seed_trail.solve || f.motion)) {
 		out.full = solve_full(in, f, split ? static_cast<int>(f.parts.size()) : 1, calc_part, t, solve);
 	} else {
 		solve({ 1.0 });
@@ -565,7 +648,8 @@ void compute_from_field(const ArrivalInput& in, const ArrivalField& f, ArrivalOu
 		part = &part_full;
 		for (const auto& [i, p] : moved_part) part_full.pixels[i] = p;
 	}
-	const bool moves = trailing && std::any_of(trails.begin(), trails.end(), [](const Trail& trail) { return trail.size() > 1; });
+	const bool moves = (trailing && std::any_of(trails.begin(), trails.end(), [](const Trail& trail) { return trail.size() > 1; })) ||
+					   (seed_trail.solve && in.source == SourceKind::Layer);
 	if (moves) {
 		if (speed_settled.empty()) speed_settled = speed_out;
 		trail_edge_speed(t, part, speed_settled, threads);

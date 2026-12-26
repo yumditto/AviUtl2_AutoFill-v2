@@ -52,21 +52,30 @@ void region_max(const Image<uint8_t>& mask, const ImageF& d, ImageF& out) {
 
 } // namespace
 
-void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out, int threads) {
+void shape_depth(const ImageF& alpha, ImageF& depth, int threads) {
 	Image<uint8_t> inside(alpha.width, alpha.height);
 	for (size_t i = 0; i < alpha.pixels.size(); i++) inside.pixels[i] = alpha.pixels[i] >= 0.5f;
-	ImageF d;
-	distance_to_outside(inside, d, threads);
-	out = ImageF(alpha.width, alpha.height);
+	distance_to_outside(inside, depth, threads);
+}
+
+void border_slow_from(const ImageF& depth, const BorderSlowParams& p, ImageF& out, int threads) {
+	out = ImageF(depth.width, depth.height);
 	const float e = static_cast<float>(std::max(p.erode, 0.0));
-	for (size_t i = 0; i < d.pixels.size(); i++) out.pixels[i] = d.pixels[i] > e ? 1.0f : 0.0f;
+	for (size_t i = 0; i < depth.pixels.size(); i++) out.pixels[i] = depth.pixels[i] > e ? 1.0f : 0.0f;
 	blur(out, std::max(p.blur, 0.0), threads);
 }
 
-void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads) {
+void border_slow_map(const ImageF& alpha, const BorderSlowParams& p, ImageF& out, int threads) {
+	ImageF depth;
+	shape_depth(alpha, depth, threads);
+	border_slow_from(depth, p, out, threads);
+}
+
+void flow_shape(const ImageF& alpha, const ImageF& luma, const FlowParams& p, FlowShape& out, int threads) {
 	const int w = alpha.width, h = alpha.height;
-	ImageF d;
-	Image<uint8_t> region(w, h, 1);
+	ImageF& d = out.depth;
+	Image<uint8_t>& region = out.region;
+	region = Image<uint8_t>(w, h, 1);
 	if (p.outline == Outline::Alpha) {
 		for (size_t i = 0; i < alpha.pixels.size(); i++) region.pixels[i] = alpha.pixels[i] >= static_cast<float>(p.threshold);
 		distance_to_outside(region, d, threads);
@@ -85,17 +94,20 @@ void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, Imag
 		distance_to_marked(edges, d, threads);
 		for (size_t i = 0; i < alpha.pixels.size(); i++) region.pixels[i] = alpha.pixels[i] > 0.0f;
 	}
-	ImageF thick;
-	region_max(region, d, thick);
-	out = ImageF(w, h, 1.0f);
+	region_max(region, d, out.thick);
+}
+
+void flow_from(const FlowShape& shape, const FlowParams& p, ImageF& out) {
+	const ImageF& d = shape.depth;
+	out = ImageF(d.width, d.height, 1.0f);
 	const int lines = std::max(p.lines, 1);
 	const double lw = std::clamp(p.line_width, 0.0, 1.0);
 	const double soft = std::clamp(p.softness, 0.0, 1.0);
 	for (size_t i = 0; i < d.pixels.size(); i++) {
-		if (!region.pixels[i]) continue;
+		if (!shape.region.pixels[i]) continue;
 		const double inset = std::max(p.inset, 0.0);
 		const double depth = std::max(static_cast<double>(d.pixels[i]) - inset, 0.0);
-		const double full = std::max(static_cast<double>(thick.pixels[i]) - inset, 1e-6);
+		const double full = std::max(static_cast<double>(shape.thick.pixels[i]) - inset, 1e-6);
 		const double u = std::clamp(depth / full, 0.0, 1.0);
 		const double band = u * lines;
 		const double f = band - std::floor(band);
@@ -107,6 +119,12 @@ void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, Imag
 		if (p.invert) m = 1.0 - m;
 		out.pixels[i] = static_cast<float>(m);
 	}
+}
+
+void flow_map(const ImageF& alpha, const ImageF& luma, const FlowParams& p, ImageF& out, int threads) {
+	FlowShape shape;
+	flow_shape(alpha, luma, p, shape, threads);
+	flow_from(shape, p, out);
 }
 
 void turbulence_grid(int width, int height, double step, double cx, double cy, const TurbulenceParams& p, ImageF& out, int threads) {
