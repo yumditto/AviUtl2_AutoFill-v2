@@ -1051,7 +1051,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 		// 退場の粒の色：最後に消える塗りの色（出た所の塗りは、もう消えている）。元画像・レイヤーの塗りは、元画像から取る
 		const FillSetting* last_fill = leave.on && leave.last >= 0 ? &s.fills[leave.last] : nullptr;
 		std::vector<float> last_gradient;
-		if (last_fill && last_fill->mode == ui::kFillGradient) build_gradient_lut(last_fill->gradient, 256, last_gradient);
+		if (last_fill && last_fill->mode == ui::kFillGradient) build_gradient_lut(last_fill->gradient, 256, last_gradient, static_cast<ColorSpace>(last_fill->space));
 		// 出てから age 秒の粒の年齢。退場（S16）では、クリップの終わりまでに寿命が来るように、早く年を取らせる
 		const double rest = clock.clip_sec - clock.frame_sec;
 		const bool hurry = s.exit.kind == ui::kExitFollow && clock.clip_sec > 0.0;
@@ -1082,8 +1082,12 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 						g.rgb[1] = last_fill->color.g / 255.0f;
 						g.rgb[2] = last_fill->color.b / 255.0f;
 					} else if (!last_gradient.empty()) {
-						const float u = gradient_u(static_cast<Mapping>(last_fill->mapping), static_cast<float>(n.sec - g.age), static_cast<float>(clock.sec_at(it->t, clocks[p].full)),
-												   clocks[p].visible.t_max, it->t, clocks[p].visible.t_min, static_cast<float>(last_fill->duration));
+						// 繰り返しの帯は、いちばん新しい帯の色（S17）
+						const double at = n.sec - g.age, sec_t = clock.sec_at(it->t, clocks[p].full), d_sec = last_fill->duration;
+						const double wave = std::clamp(std::floor((at - sec_t) / d_sec - last_fill->start / 100.0), 0.0, last_fill->repeat - 1.0);
+						const double tip = wave > 0.0 ? std::min(clock.t_at(at - wave * d_sec, clocks[p].full), static_cast<double>(clocks[p].visible.t_max)) : clocks[p].visible.t_max;
+						const float u = gradient_u(static_cast<Mapping>(last_fill->mapping), static_cast<float>(at - (last_fill->mapping == ui::kMapTrail ? wave * d_sec : 0.0)), static_cast<float>(sec_t),
+												   static_cast<float>(tip), it->t, clocks[p].visible.t_min, static_cast<float>(last_fill->duration));
 						const float* rgb = &last_gradient[static_cast<size_t>(std::lround(u * 255.0f)) * 4];
 						g.own = true;
 						std::copy(rgb, rgb + 3, g.rgb);
@@ -1122,7 +1126,7 @@ bool render(FILTER_PROC_VIDEO* v, const SwitchImage& next) {
 			}
 		}
 		std::vector<float> grad;
-		build_gradient_lut(s.fills[k].gradient, kGradN, grad);
+		build_gradient_lut(s.fills[k].gradient, kGradN, grad, static_cast<ColorSpace>(s.fills[k].space));
 		for (int i = 0; i < kTableN; i++) {
 			uint16_t* q = &table_data[(static_cast<size_t>(kTableN) * (1 + k) + i) * 4];
 			const float* g = &grad[static_cast<size_t>(std::min(i, kGradN - 1)) * 4];

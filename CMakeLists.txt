@@ -40,6 +40,7 @@ add_library(af2core STATIC
 	src/core/seeds.cpp
 	src/core/speed_map.cpp
 	src/core/bridge.cpp
+	src/core/color_space.cpp
 	src/core/fill.cpp
 	src/core/fill_plan.cpp
 	src/core/speed_table.cpp

@@ -582,6 +582,44 @@ TEST(gradient_lut_sorts_and_interpolates) {
 	CHECK(lut[0] == 1.0f && lut[3] == 1.0f);
 }
 
+TEST(gradient_color_spaces) {
+	using af2::ColorSpace;
+	const float red[3] = { 1, 0, 0 }, blue[3] = { 0, 0, 1 }, white[3] = { 1, 1, 1 }, green[3] = { 0, 1, 0 };
+	float c[3];
+	for (int s = 0; s < 6; s++) {
+		const auto space = static_cast<ColorSpace>(s);
+		// 端は元の色のまま、間は0〜1に収まり、急に変わらない（近い色どうし）
+		af2::mix_color(space, red, blue, 0.0f, c);
+		CHECK(c[0] == 1.0f && c[1] == 0.0f && c[2] == 0.0f);
+		af2::mix_color(space, red, blue, 1.0f, c);
+		CHECK(c[0] == 0.0f && c[1] == 0.0f && c[2] == 1.0f);
+		float before[3] = { 1, 0, 0 };
+		for (int i = 1; i <= 400; i++) {
+			af2::mix_color(space, red, blue, i / 400.0f, c);
+			for (int j = 0; j < 3; j++) {
+				CHECK(c[j] >= 0.0f && c[j] <= 1.0f && std::abs(c[j] - before[j]) < 0.06f);
+				before[j] = c[j];
+			}
+		}
+		// 同じ色を混ぜても変わらない。白から色へは、余計な色が付かない
+		const float some[3] = { 0.2f, 0.6f, 0.9f };
+		af2::mix_color(space, some, some, 0.4f, c);
+		for (int j = 0; j < 3; j++) CHECK(std::abs(c[j] - some[j]) < 2e-3f);
+		af2::mix_color(space, white, red, 0.5f, c);
+		CHECK(c[0] > 0.95f && std::abs(c[1] - c[2]) < 0.2f);
+	}
+	af2::mix_color(ColorSpace::Linear, red, blue, 0.5f, c);
+	CHECK(std::abs(c[0] - 0.7354f) < 1e-3f && c[1] == 0.0f);
+	// HSV：赤 → 青は紫を通る。遠回りは緑を通る
+	af2::mix_color(ColorSpace::Hsv, red, blue, 0.5f, c);
+	CHECK(c[0] > 0.99f && c[1] < 0.01f && c[2] > 0.99f);
+	af2::mix_color(ColorSpace::HsvLong, red, blue, 0.5f, c);
+	CHECK(c[0] < 0.01f && c[1] > 0.99f && c[2] < 0.01f);
+	// OKLab：赤 → 緑の真ん中（別の実装の値と比べる）
+	af2::mix_color(ColorSpace::OkLab, red, green, 0.5f, c);
+	CHECK(std::abs(c[0] - 0.8163f) < 1e-3f && std::abs(c[1] - 0.6604f) < 1e-3f);
+}
+
 TEST(sec_table_inverts_speed) {
 	af2::SpeedTable table;
 	table.build_constant(200.0, 30.0, 1.0, 400);

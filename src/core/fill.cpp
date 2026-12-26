@@ -7,7 +7,7 @@
 
 namespace af2 {
 
-void build_gradient_lut(std::vector<GradientStop> stops, int n, std::vector<float>& rgba) {
+void build_gradient_lut(std::vector<GradientStop> stops, int n, std::vector<float>& rgba, ColorSpace space) {
 	rgba.assign(static_cast<size_t>(std::max(n, 1)) * 4, 1.0f);
 	if (stops.empty() || n <= 0) return;
 	bool same = true;
@@ -27,7 +27,10 @@ void build_gradient_lut(std::vector<GradientStop> stops, int n, std::vector<floa
 					const auto& a = stops[k - 1];
 					const auto& b = stops[k];
 					const float w = b.pos > a.pos ? (u - a.pos) / (b.pos - a.pos) : 1.0f;
-					c = GradientStop{ u, a.r + (b.r - a.r) * w, a.g + (b.g - a.g) * w, a.b + (b.b - a.b) * w, a.a + (b.a - a.a) * w };
+					const float from[3] = { a.r, a.g, a.b }, to[3] = { b.r, b.g, b.b };
+					float mixed[3];
+					mix_color(space, from, to, w, mixed);
+					c = GradientStop{ u, mixed[0], mixed[1], mixed[2], a.a + (b.a - a.a) * w };
 					break;
 				}
 			}

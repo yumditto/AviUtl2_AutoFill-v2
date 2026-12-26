@@ -24,6 +24,7 @@ struct FillSetting {
 	PIXEL_RGBA color{ 255, 255, 255, 255 };
 	std::vector<GradientStop> gradient;
 	int mapping = ui::kMapTrail;
+	int space = ui::kSpaceRgb;	// 色空間（S17）
 	int layer = 0;	// 塗り方「レイヤー」の番号（0 = なし）
 	bool tile = false;
 	double duration = 1.0, start = 0.0, end = 0.0;

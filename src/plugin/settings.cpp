@@ -109,6 +109,7 @@ Settings read_settings() {
 			f.gradient.push_back(GradientStop{ g.get_position() / 100.0f, g.color.r / 255.0f, g.color.g / 255.0f, g.color.b / 255.0f, g.color.a / 255.0f });
 		}
 		f.mapping = u.mapping->value;
+		f.space = std::clamp(u.space->value, static_cast<int>(ui::kSpaceRgb), static_cast<int>(ui::kSpaceHsvLong));
 		f.duration = std::max(u.duration->value, 0.01);
 		f.start = std::max(u.start->value, 0.0);
 		f.end = std::max(u.end->value, 0.0);

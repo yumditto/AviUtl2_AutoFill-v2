@@ -63,6 +63,8 @@ FILTER_ITEM_SELECT::ITEM g_outline_list[] = { { L"アルファ", kOutlineAlpha }
 FILTER_ITEM_SELECT::ITEM g_fill_mode_list[] = {
 	{ L"元画像", kFillOriginal }, { L"単色", kFillColor }, { L"グラデーション", kFillGradient }, { L"レイヤー", kFillLayer }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_mapping_list[] = { { L"軌跡", kMapTrail }, { L"到達順", kMapAge }, { L"フィット", kMapFit }, { nullptr, 0 } };
+FILTER_ITEM_SELECT::ITEM g_space_list[] = { { L"RGB", kSpaceRgb },	   { L"リニアRGB", kSpaceLinear }, { L"OKLab", kSpaceOkLab },
+											{ L"OKLCH", kSpaceOkLch }, { L"HSV", kSpaceHsv },		   { L"HSV（遠回り）", kSpaceHsvLong }, { nullptr, 0 } };
 FILTER_ITEM_SELECT::ITEM g_blend_list[] = { { L"通常", kBlendNormal },
 											{ L"加算", kBlendAdd },
 											{ L"減算", kBlendSub },
@@ -535,6 +537,8 @@ State* build() {
 			PIXEL_RGBA(255, 255, 255, 255), PIXEL_RGBA(64, 192, 255, 255));
 		f.gradient->value[0].position = 0;
 		f.gradient->value[1].position = 10000;
+		LPCWSTR space = n(L"色空間");
+		f.space = b.add<FILTER_ITEM_SELECT>(space, kSpaceRgb, g_space_list);  // S17
 		LPCWSTR mapping = n(L"割り当て");
 		f.mapping = b.add<FILTER_ITEM_SELECT>(mapping, kMapTrail, g_mapping_list);
 		LPCWSTR layer = n(L"レイヤー");
@@ -557,6 +561,7 @@ State* build() {
 
 		b.hide(color, mode, Op::NOT_EQUAL, kFillColor);
 		b.hide(gradient, mode, Op::NOT_EQUAL, kFillGradient);
+		b.hide(space, mode, Op::NOT_EQUAL, kFillGradient);
 		b.hide(mapping, mode, Op::NOT_EQUAL, kFillGradient);
 		b.hide(layer, mode, Op::NOT_EQUAL, kFillLayer);
 		b.hide(tile, mode, Op::NOT_EQUAL, kFillLayer);
